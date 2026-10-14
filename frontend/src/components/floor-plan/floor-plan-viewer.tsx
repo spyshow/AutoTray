@@ -1019,6 +1019,7 @@ export function FloorPlanViewer({
               const isVertical = branch.branch_type === 'vertical';
               const midX = (posA.x + posB.x) / 2;
               const midY = (posA.y + posB.y) / 2;
+              const badgeW = Math.max(56, branch.branch_id.length * 7.5 + 16);
 
               return (
                 <g
@@ -1030,6 +1031,7 @@ export function FloorPlanViewer({
                   }}
                   className="cursor-pointer group"
                 >
+                  <title>{`${branch.branch_id}: ${branch.length_m.toFixed(1)}m (${branch.node_from} → ${branch.node_to})`}</title>
                   {/* Invisible wide hit target */}
                   <line
                     x1={posA.x}
@@ -1059,22 +1061,50 @@ export function FloorPlanViewer({
                     filter="url(#branchShadow)"
                   />
 
-                  {/* Branch Length Tag Badge */}
+                  {/* Branch Tag Badge: Name above length */}
                   <g transform={`translate(${midX}, ${midY}) rotate(${-rotation})`}>
                     <rect
-                      x={-28}
-                      y={-10}
-                      width={56}
-                      height={20}
+                      x={-badgeW / 2}
+                      y={-16}
+                      width={badgeW}
+                      height={32}
                       rx={4}
-                      fill={isSelected ? '#1e40af' : '#0f172a'}
-                      fillOpacity={0.88}
-                      stroke={isSelected ? '#60a5fa' : '#334155'}
-                      strokeWidth={1}
+                      fill={isSelected ? '#1e3a8a' : '#0f172a'}
+                      fillOpacity={0.92}
+                      stroke={
+                        isSelected
+                          ? '#60a5fa'
+                          : isVertical
+                          ? '#10b981'
+                          : '#334155'
+                      }
+                      strokeWidth={isSelected ? 1.5 : 1}
                     />
+                    <line
+                      x1={-badgeW / 2 + 5}
+                      y1={0}
+                      x2={badgeW / 2 - 5}
+                      y2={0}
+                      stroke={isSelected ? '#3b82f6' : '#334155'}
+                      strokeWidth={0.75}
+                      strokeDasharray="2,2"
+                    />
+                    {/* Branch Name above */}
                     <text
                       x={0}
-                      y={4}
+                      y={-4}
+                      textAnchor="middle"
+                      fill={isSelected ? '#bfdbfe' : isVertical ? '#6ee7b7' : '#94a3b8'}
+                      fontSize={9.5}
+                      fontWeight="bold"
+                      fontFamily="monospace"
+                    >
+                      {branch.branch_id}
+                    </text>
+                    {/* Branch Length below */}
+                    <text
+                      x={0}
+                      y={11}
                       textAnchor="middle"
                       fill="#ffffff"
                       fontSize={10}
