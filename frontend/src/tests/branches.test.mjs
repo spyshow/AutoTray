@@ -1,6 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { incrementIdentifier } from '../lib/utils.ts';
+import { incrementIdentifier, formatLevelCode, getNextBranchId } from '../lib/utils.ts';
+
+test('formatLevelCode extracts concise level codes', () => {
+  assert.equal(formatLevelCode('Level 0'), 'L0');
+  assert.equal(formatLevelCode('Level 1'), 'L1');
+  assert.equal(formatLevelCode('level 2'), 'L2');
+  assert.equal(formatLevelCode('L0'), 'L0');
+  assert.equal(formatLevelCode('l1'), 'L1');
+  assert.equal(formatLevelCode('Roof'), 'Roof');
+  assert.equal(formatLevelCode('Mezzanine'), 'Mezzanine');
+  assert.equal(formatLevelCode('Mezzanine Floor'), 'Mezzanine_Floor');
+});
+
+test('getNextBranchId generates default naming like BR_L0_33', () => {
+  // Empty branches -> starts at BR_L0_01
+  assert.equal(getNextBranchId([], 'Level 0'), 'BR_L0_01');
+  assert.equal(getNextBranchId([], 'Level 1'), 'BR_L1_01');
+
+  // Existing branches with serial up to 32 -> produces BR_L0_33
+  const branches = [
+    { branch_id: 'BR_L0_01', level: 'Level 0' },
+    { branch_id: 'BR_L0_02', level: 'Level 0' },
+    { branch_id: 'BR_L0_32', level: 'Level 0' },
+  ];
+  assert.equal(getNextBranchId(branches, 'Level 0'), 'BR_L0_33');
+
+  // Level 1 starts independently if Level 0 has 33 branches
+  assert.equal(getNextBranchId(branches, 'Level 1'), 'BR_L1_01');
+
+  // Next for Level 1 when BR_L1_05 exists -> BR_L1_06
+  branches.push({ branch_id: 'BR_L1_05', level: 'Level 1' });
+  assert.equal(getNextBranchId(branches, 'Level 1'), 'BR_L1_06');
+});
 
 test('incrementIdentifier increments trailing numbers with zero padding preserved', () => {
   assert.equal(incrementIdentifier('BR_L0_01'), 'BR_L0_02');

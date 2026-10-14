@@ -13,7 +13,7 @@ import {
   PaginationState,
 } from '@tanstack/react-table';
 import { Branch, Cable, SupportMountingType } from '@/lib/types';
-import { incrementIdentifier, cn } from '@/lib/utils';
+import { incrementIdentifier, getNextBranchId, cn } from '@/lib/utils';
 import { getStoredPageSize, setStoredPageSize } from '@/lib/page-size-storage';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -328,14 +328,15 @@ export function BranchesTable({
         ? branchesList[branchesList.length - 1]
         : null;
 
-    if (lastBranch) {
-      // 1. Take the last Tray Segment ID and increment its number by 1 (ensuring uniqueness)
-      let nextBranchId = incrementIdentifier(lastBranch.branch_id);
-      const existingBranchIds = new Set(branchesList.map(b => b.branch_id.trim().toLowerCase()));
-      while (existingBranchIds.has(nextBranchId.trim().toLowerCase())) {
-        nextBranchId = incrementIdentifier(nextBranchId);
-      }
+    const nextLevel =
+      levelFilter !== 'ALL'
+        ? levelFilter
+        : lastBranch?.level || 'Level 1';
 
+    // Propose default branch ID formatted as BR_<Level>_<Serial> (e.g. BR_L0_33)
+    const nextBranchId = getNextBranchId(branchesList, nextLevel);
+
+    if (lastBranch) {
       // 2. Use the last ToNode as FromNode
       const nextNodeFrom = lastBranch.node_to || 'NODE_1';
 
@@ -344,9 +345,6 @@ export function BranchesTable({
       if (nextNodeTo.trim().toLowerCase() === nextNodeFrom.trim().toLowerCase()) {
         nextNodeTo = `${nextNodeFrom}_NEXT`;
       }
-
-      // 4. Use the same Elevation Level
-      const nextLevel = lastBranch.level || 'Level 1';
 
       onAddBranch({
         branch_id: nextBranchId,
@@ -361,10 +359,10 @@ export function BranchesTable({
     } else {
       const newIdx = 1;
       onAddBranch({
-        branch_id: `BR_L1_${newIdx.toString().padStart(2, '0')}`,
+        branch_id: nextBranchId,
         node_from: `NODE_${newIdx}`,
         node_to: `NODE_${newIdx + 1}`,
-        level: 'Level 1',
+        level: nextLevel,
         branch_type: 'horizontal',
         length_m: 6.0,
         tray_height_mm: defaultTrayHeightRef.current,

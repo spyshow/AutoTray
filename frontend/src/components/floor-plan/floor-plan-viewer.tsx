@@ -23,7 +23,7 @@ import {
   deletePlanBlob,
 } from '@/lib/plan-storage';
 import { renderPdfPageToCanvas } from '@/lib/pdf-loader';
-import { incrementIdentifier } from '@/lib/utils';
+import { incrementIdentifier, getNextBranchId } from '@/lib/utils';
 import { FloorPlanToolbar, FloorPlanTool } from './floor-plan-toolbar';
 import { CalibrateModal } from './calibrate-modal';
 import { NodePlacementPopover } from './node-placement-popover';
@@ -584,15 +584,8 @@ export function FloorPlanViewer({
     const posB = project.node_positions?.[nodeB];
     if (!posA || !posB) return;
 
-    // Propose sequential branch ID
-    let nextBranchId = 'BR_01';
-    if (project.branches.length > 0) {
-      const last = project.branches[project.branches.length - 1];
-      nextBranchId = incrementIdentifier(last.branch_id);
-      while (project.branches.some((b) => b.branch_id === nextBranchId)) {
-        nextBranchId = incrementIdentifier(nextBranchId);
-      }
-    }
+    // Propose default branch ID formatted as BR_<Level>_<Serial> (e.g. BR_L0_33)
+    const nextBranchId = getNextBranchId(project.branches, activeLevel);
 
     // Calculate length in meters
     const ppm = currentLevelPlan?.pixelsPerMeter || 0;
@@ -1404,9 +1397,7 @@ export function FloorPlanViewer({
           sourcePosition={project.node_positions?.[riserSourceNode] || null}
           activeLevel={activeLevel}
           allLevels={allLevels}
-          defaultBranchId={incrementIdentifier(
-            project.branches[project.branches.length - 1]?.branch_id || 'BR_01'
-          )}
+          defaultBranchId={getNextBranchId(project.branches, activeLevel)}
           onConfirm={handleConfirmRiser}
         />
       )}
