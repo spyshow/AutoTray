@@ -62,6 +62,7 @@ def db_project_to_detail(p: ProjectModel) -> ProjectDetail:
             tray_height_mm=b.tray_height_mm,
             mounting_type=b.mounting_type,
             weight_override_kg_m=b.weight_override_kg_m,
+            is_manual_length=bool(getattr(b, "is_manual_length", False)),
         )
         for b in p.branches
     ]
@@ -121,6 +122,8 @@ def db_project_to_detail(p: ProjectModel) -> ProjectDetail:
         branches=branches,
         cables=cables,
         node_fittings=fittings,
+        floor_plans=getattr(p, "floor_plans", {}) or {},
+        node_positions=getattr(p, "node_positions", {}) or {},
         latest_calculation=calc_resp,
     )
 
@@ -158,6 +161,8 @@ def create_project(db: Session, project_in: ProjectCreate) -> ProjectDetail:
         name=project_in.name,
         code=project_in.code,
         description=project_in.description or "",
+        floor_plans=project_in.floor_plans or {},
+        node_positions=project_in.node_positions or {},
         created_at=datetime.utcnow(),
         updated_at=datetime.utcnow(),
     )
@@ -201,6 +206,7 @@ def create_project(db: Session, project_in: ProjectCreate) -> ProjectDetail:
                 tray_height_mm=b.tray_height_mm,
                 mounting_type=b.mounting_type,
                 weight_override_kg_m=b.weight_override_kg_m,
+                is_manual_length=bool(b.is_manual_length),
             )
             db.add(bm)
 
@@ -255,6 +261,10 @@ def update_project(db: Session, project_id: str, project_in: ProjectUpdate) -> O
         p.code = project_in.code
     if project_in.description is not None:
         p.description = project_in.description
+    if project_in.floor_plans is not None:
+        p.floor_plans = project_in.floor_plans
+    if project_in.node_positions is not None:
+        p.node_positions = project_in.node_positions
     p.updated_at = datetime.utcnow()
 
     # Update parameters if provided
@@ -295,6 +305,7 @@ def update_project(db: Session, project_id: str, project_in: ProjectUpdate) -> O
                 tray_height_mm=b.tray_height_mm,
                 mounting_type=b.mounting_type,
                 weight_override_kg_m=b.weight_override_kg_m,
+                is_manual_length=bool(b.is_manual_length),
             )
             db.add(bm)
 

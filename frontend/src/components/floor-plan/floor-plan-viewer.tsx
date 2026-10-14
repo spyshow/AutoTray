@@ -1,0 +1,1441 @@
+'use client';
+
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import {
+  Project,
+  Branch,
+  NodeCanvasPosition,
+  LevelPlanMetadata,
+} from '@/lib/types';
+import {
+  Point,
+  calculateDistance,
+  calculateBranchLength,
+  applyOrthogonalSnap,
+  findNearestNode,
+  screenToIntrinsic,
+  calculateRotatedCenter,
+} from '@/lib/plan-math';
+import {
+  savePlanBlob,
+  getPlanBlob,
+  deletePlanBlob,
+} from '@/lib/plan-storage';
+import { renderPdfPageToCanvas } from '@/lib/pdf-loader';
+import { incrementIdentifier } from '@/lib/utils';
+import { FloorPlanToolbar, FloorPlanTool } from './floor-plan-toolbar';
+import { CalibrateModal } from './calibrate-modal';
+import { NodePlacementPopover } from './node-placement-popover';
+import { RiserModal } from './riser-modal';
+import { EditNodeModal } from './edit-node-modal';
+import { PdfPagePickerModal } from './pdf-page-picker-modal';
+import { LevelDrawer } from './level-drawer';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+  DialogDescription,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { AlertTriangle, Trash2, Upload } from 'lucide-react';
+
+interface FloorPlanViewerProps {
+  project: Project;
+  onUpdateProject: (updated: Project) => void;
+  activeLevel?: string;
+  onActiveLevelChange?: (level: string) => void;
+}
+
+export function FloorPlanViewer({
+  project,
+  onUpdateProject,
+  activeLevel: propActiveLevel,
+  onActiveLevelChange,
+}: FloorPlanViewerProps) {
+  // Active level state
+  const allLevels = useMemo(() => {
+    const set = new Set<string>();
+    project.branches.forEach((b) => {
+      if (b.level?.trim()) set.add(b.level.trim());
+    });
+    if (project.floor_plans) {
+      Object.keys(project.floor_plans).forEach((l) => set.add(l));
+    }
+    if (set.size === 0) set.add('Level 1');
+    return Array.from(set).sort();
+  }, [project.branches, project.floor_plans]);
+
+  const [internalLevel, setInternalLevel] = useState<string>(allLevels[0] || 'Level 1');
+  const activeLevel = propActiveLevel || internalLevel;
+
+  const setActiveLevel = (lvl: string) => {
+    if (onActiveLevelChange) onActiveLevelChange(lvl);
+    setInternalLevel(lvl);
+  };
+
+  // Tool selection
+  const [activeTool, setActiveTool] = useState<FloorPlanTool>('select');
+
+  // Viewport Pan & Zoom
+  const [pan, setPan] = useState<Point>({ x: 50, y: 50 });
+  const [zoom, setZoom] = useState<number>(1.0);
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef<Point>({ x: 0, y: 0 });
+
+  // Canvas & container refs
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Background drawing dimensions
+  const [drawingSize, setDrawingSize] = useState<{ width: number; height: number }>({
+    width: 2000,
+    height: 1500,
+  });
+
+  // Cached plan binary in memory
+  const [currentPlanBuffer, setCurrentPlanBuffer] = useState<ArrayBuffer | null>(null);
+  const [isPdfPlan, setIsPdfPlan] = useState(false);
+
+  // Calibration state
+  const [calibPoint1, setCalibPoint1] = useState<Point | null>(null);
+  const [calibPoint2, setCalibPoint2] = useState<Point | null>(null);
+  const [isCalibrateModalOpen, setIsCalibrateModalOpen] = useState(false);
+
+  // Branch tracing state
+  const [traceStartNode, setTraceStartNode] = useState<string | null>(null);
+  const [mousePos, setMousePos] = useState<Point>({ x: 0, y: 0 });
+  const [isShiftPressed, setIsShiftPressed] = useState(false);
+
+  // Node placement state
+  const [placementPoint, setPlacementPoint] = useState<Point | null>(null);
+  const [isPlacementModalOpen, setIsPlacementModalOpen] = useState(false);
+
+  // Vertical Riser modal state
+  const [riserSourceNode, setRiserSourceNode] = useState<string | null>(null);
+  const [isRiserModalOpen, setIsRiserModalOpen] = useState(false);
+
+  // PDF Page Picker state
+  const [isPagePickerOpen, setIsPagePickerOpen] = useState(false);
+
+  // Drawer & selection state
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+
+  // Node Dragging & Editing state
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const nodeMouseDownPosRef = useRef<Point>({ x: 0, y: 0 });
+  const handleRotateRef = useRef<() => void>(() => {});
+
+  // Cascade delete dialog
+  const [cascadeNodeToDelete, setCascadeNodeToDelete] = useState<string | null>(null);
+
+  // Active level metadata
+  const currentLevelPlan: LevelPlanMetadata | undefined = project.floor_plans?.[activeLevel];
+  const rotation = currentLevelPlan?.rotation || 0;
+
+  // Helper to convert screen mouse coords to intrinsic drawing coordinates (accounting for rotation)
+  const getIntrinsicPoint = useCallback(
+    (clientX: number, clientY: number): Point => {
+      if (!containerRef.current) return { x: 0, y: 0 };
+      const rect = containerRef.current.getBoundingClientRect();
+      const screenPt: Point = {
+        x: clientX - rect.left,
+        y: clientY - rect.top,
+      };
+      return screenToIntrinsic(screenPt, pan, zoom, rotation);
+    },
+    [pan, zoom, rotation]
+  );
+
+  // Load plan from IndexedDB when level changes
+  useEffect(() => {
+    let isCancelled = false;
+
+    async function loadLevelPlan() {
+      if (!project.id) return;
+      try {
+        const record = await getPlanBlob(project.id, activeLevel);
+        if (isCancelled) return;
+
+        if (record && record.blob) {
+          let buffer: ArrayBuffer;
+          if (record.blob instanceof ArrayBuffer) {
+            buffer = record.blob;
+          } else {
+            buffer = await (record.blob as Blob).arrayBuffer();
+          }
+
+          setCurrentPlanBuffer(buffer);
+          const isPdf = record.mimeType === 'application/pdf' || record.id.endsWith('.pdf');
+          setIsPdfPlan(isPdf);
+
+          if (canvasRef.current) {
+            if (isPdf) {
+              const pageNum = currentLevelPlan?.pageNumber || 1;
+              const dims = await renderPdfPageToCanvas(buffer, pageNum, canvasRef.current, 1.2);
+              setDrawingSize(dims);
+            } else {
+              // Image
+              const blob = new Blob([buffer], { type: record.mimeType });
+              const url = URL.createObjectURL(blob);
+              const img = new Image();
+              img.onload = () => {
+                if (canvasRef.current) {
+                  canvasRef.current.width = img.naturalWidth;
+                  canvasRef.current.height = img.naturalHeight;
+                  const ctx = canvasRef.current.getContext('2d');
+                  ctx?.drawImage(img, 0, 0);
+                  setDrawingSize({ width: img.naturalWidth, height: img.naturalHeight });
+                  URL.revokeObjectURL(url);
+                }
+              };
+              img.src = url;
+            }
+          }
+        } else {
+          // No plan stored for this level
+          setCurrentPlanBuffer(null);
+          setIsPdfPlan(false);
+          if (canvasRef.current) {
+            const ctx = canvasRef.current.getContext('2d');
+            ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load level floor plan from IndexedDB:', err);
+      }
+    }
+
+    loadLevelPlan();
+    return () => {
+      isCancelled = true;
+    };
+  }, [project.id, activeLevel, currentLevelPlan?.pageNumber]);
+
+  // Keyboard shortcuts (Escape, Shift, V, C, N, T)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setIsShiftPressed(true);
+      if (e.key === 'Escape') {
+        setTraceStartNode(null);
+        setCalibPoint1(null);
+        setCalibPoint2(null);
+        setActiveTool('select');
+      }
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
+        return;
+      }
+      if (e.key === 'v' || e.key === 'V') setActiveTool('select');
+      if (e.key === 'c' || e.key === 'C') setActiveTool('calibrate');
+      if (e.key === 'n' || e.key === 'N') setActiveTool('add_node');
+      if (e.key === 't' || e.key === 'T') setActiveTool('trace_branch');
+      if (e.key === 'r' || e.key === 'R') handleRotateRef.current();
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setIsShiftPressed(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, []);
+
+  // Handle plan file upload
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const mimeType = file.type || (file.name.endsWith('.pdf') ? 'application/pdf' : 'image/png');
+      const isPdf = mimeType === 'application/pdf' || file.name.endsWith('.pdf');
+
+      await savePlanBlob(project.id, activeLevel, buffer, mimeType);
+      setCurrentPlanBuffer(buffer);
+      setIsPdfPlan(isPdf);
+
+      let dims = { width: 2400, height: 1800 };
+      if (canvasRef.current) {
+        if (isPdf) {
+          dims = await renderPdfPageToCanvas(buffer, 1, canvasRef.current, 1.2);
+        } else {
+          const blob = new Blob([buffer], { type: mimeType });
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          await new Promise<void>((resolve) => {
+            img.onload = () => {
+              if (canvasRef.current) {
+                canvasRef.current.width = img.naturalWidth;
+                canvasRef.current.height = img.naturalHeight;
+                canvasRef.current.getContext('2d')?.drawImage(img, 0, 0);
+                dims = { width: img.naturalWidth, height: img.naturalHeight };
+                URL.revokeObjectURL(url);
+              }
+              resolve();
+            };
+            img.src = url;
+          });
+        }
+        setDrawingSize(dims);
+      }
+
+      // Update project metadata
+      const updatedPlans: Record<string, LevelPlanMetadata> = {
+        ...(project.floor_plans || {}),
+        [activeLevel]: {
+          level: activeLevel,
+          fileName: file.name,
+          pageNumber: 1,
+          pixelsPerMeter: currentLevelPlan?.pixelsPerMeter || 0,
+          knownDistanceM: currentLevelPlan?.knownDistanceM || 0,
+          imageWidth: dims.width,
+          imageHeight: dims.height,
+        },
+      };
+
+      onUpdateProject({
+        ...project,
+        floor_plans: updatedPlans,
+      });
+
+      // If multi-page PDF, prompt sheet picker modal
+      if (isPdf) {
+        setIsPagePickerOpen(true);
+      }
+    } catch (err) {
+      console.error('Error uploading floor plan file:', err);
+      alert('Failed to process uploaded floor plan. Please ensure it is a valid PDF or image file.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  // Native non-passive wheel zoom centered on cursor to prevent window / page scrolling
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = container.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+
+      const zoomFactor = e.deltaY < 0 ? 1.15 : 0.87;
+      setZoom((prevZoom) => {
+        const newZoom = Math.min(Math.max(prevZoom * zoomFactor, 0.15), 5.0);
+        setPan((prevPan) => ({
+          x: mouseX - (mouseX - prevPan.x) * (newZoom / prevZoom),
+          y: mouseY - (mouseY - prevPan.y) * (newZoom / prevZoom),
+        }));
+        return newZoom;
+      });
+    };
+
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      container.removeEventListener('wheel', onWheel);
+    };
+  }, []);
+
+  // Page Rotation (+90 degrees clockwise)
+  const handleRotate = useCallback(() => {
+    const nextRotation = (((rotation + 90) % 360) as 0 | 90 | 180 | 270);
+    const updatedPlans: Record<string, LevelPlanMetadata> = {
+      ...(project.floor_plans || {}),
+      [activeLevel]: {
+        ...(currentLevelPlan || {
+          level: activeLevel,
+          fileName: 'floor_plan',
+          pageNumber: 1,
+          pixelsPerMeter: 0,
+          knownDistanceM: 0,
+          imageWidth: drawingSize.width,
+          imageHeight: drawingSize.height,
+        }),
+        rotation: nextRotation,
+      },
+    };
+
+    // Calculate center offset so drawing center stays stationary on screen
+    const cCurr = calculateRotatedCenter(drawingSize.width, drawingSize.height, rotation);
+    const cNext = calculateRotatedCenter(drawingSize.width, drawingSize.height, nextRotation);
+    setPan((prevPan) => ({
+      x: prevPan.x - (cNext.x - cCurr.x) * zoom,
+      y: prevPan.y - (cNext.y - cCurr.y) * zoom,
+    }));
+
+    onUpdateProject({
+      ...project,
+      floor_plans: updatedPlans,
+    });
+  }, [rotation, project, activeLevel, currentLevelPlan, drawingSize, zoom, onUpdateProject]);
+
+  useEffect(() => {
+    handleRotateRef.current = handleRotate;
+  }, [handleRotate]);
+
+  // Zoom controls
+  const handleZoomIn = () => setZoom((z) => Math.min(z * 1.25, 5.0));
+  const handleZoomOut = () => setZoom((z) => Math.max(z * 0.8, 0.15));
+  const handleZoomFit = () => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const isSideways = rotation === 90 || rotation === 270;
+    const effectiveW = isSideways ? drawingSize.height : drawingSize.width;
+    const effectiveH = isSideways ? drawingSize.width : drawingSize.height;
+    const scaleX = (rect.width - 40) / effectiveW;
+    const scaleY = (rect.height - 40) / effectiveH;
+    const fitZoom = Math.min(Math.max(Math.min(scaleX, scaleY), 0.15), 2.0);
+    setZoom(fitZoom);
+    const c = calculateRotatedCenter(drawingSize.width, drawingSize.height, rotation);
+    setPan({
+      x: rect.width / 2 - c.x * fitZoom,
+      y: rect.height / 2 - c.y * fitZoom,
+    });
+  };
+
+  // Extract all nodes available in project
+  const { availableOptions, alreadyPlacedNodes, unplacedNodes } = useMemo(() => {
+    const allSet = new Set<string>();
+    const placedSet = new Set<string>();
+
+    project.cables.forEach((c) => {
+      if (c.source_node?.trim()) allSet.add(c.source_node.trim());
+      if (c.dest_node?.trim()) allSet.add(c.dest_node.trim());
+    });
+
+    project.branches.forEach((b) => {
+      if (b.node_from?.trim()) allSet.add(b.node_from.trim());
+      if (b.node_to?.trim()) allSet.add(b.node_to.trim());
+    });
+
+    if (project.node_positions) {
+      Object.keys(project.node_positions).forEach((n) => {
+        allSet.add(n);
+        placedSet.add(n);
+      });
+    }
+
+    const unplaced = Array.from(allSet).filter((n) => !placedSet.has(n));
+
+    return {
+      availableOptions: Array.from(allSet).sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+      ),
+      alreadyPlacedNodes: placedSet,
+      unplacedNodes: unplaced.sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+      ),
+    };
+  }, [project.cables, project.branches, project.node_positions]);
+
+  // Compute default sequential node identifier
+  const defaultNextNodeId = useMemo(() => {
+    if (availableOptions.length === 0) return 'N01';
+    const highestNode = availableOptions[availableOptions.length - 1];
+    return incrementIdentifier(highestNode);
+  }, [availableOptions]);
+
+  // Snap target under cursor in trace mode
+  const snappedNodeUnderMouse = useMemo(() => {
+    if (activeTool !== 'trace_branch' || !project.node_positions) return null;
+    return findNearestNode(mousePos, project.node_positions, activeLevel, 20);
+  }, [activeTool, mousePos, project.node_positions, activeLevel]);
+
+  // Handle Mouse Down on Canvas Container
+  const handleMouseDown = (e: React.MouseEvent) => {
+    // Middle click or Alt/Space held or select tool background click -> Pan
+    if (e.button === 1 || (e.button === 0 && activeTool === 'select' && !draggingNodeId)) {
+      setIsPanning(true);
+      panStartRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+      return;
+    }
+
+    const intrinsic = getIntrinsicPoint(e.clientX, e.clientY);
+
+    // Calibrate tool click
+    if (e.button === 0 && activeTool === 'calibrate') {
+      if (!calibPoint1) {
+        setCalibPoint1(intrinsic);
+      } else {
+        setCalibPoint2(intrinsic);
+        setIsCalibrateModalOpen(true);
+      }
+      return;
+    }
+
+    // Add node tool click
+    if (e.button === 0 && activeTool === 'add_node') {
+      setPlacementPoint(intrinsic);
+      setIsPlacementModalOpen(true);
+      return;
+    }
+  };
+
+  // Handle Mouse Move
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (isPanning) {
+      setPan({
+        x: e.clientX - panStartRef.current.x,
+        y: e.clientY - panStartRef.current.y,
+      });
+      return;
+    }
+
+    const intrinsic = getIntrinsicPoint(e.clientX, e.clientY);
+    setMousePos(intrinsic);
+
+    // Node dragging
+    if (draggingNodeId && project.node_positions) {
+      const existing = project.node_positions[draggingNodeId];
+      if (existing) {
+        const updatedPositions = {
+          ...project.node_positions,
+          [draggingNodeId]: {
+            ...existing,
+            x: Math.round(intrinsic.x),
+            y: Math.round(intrinsic.y),
+          },
+        };
+
+        // Recalculate connected branches that do not have manual length override
+        const ppm = currentLevelPlan?.pixelsPerMeter || 0;
+        const updatedBranches = project.branches.map((b) => {
+          if (b.level !== activeLevel || b.branch_type === 'vertical' || b.is_manual_length) {
+            return b;
+          }
+          if (b.node_from === draggingNodeId || b.node_to === draggingNodeId) {
+            const pFrom = updatedPositions[b.node_from];
+            const pTo = updatedPositions[b.node_to];
+            if (pFrom && pTo && ppm > 0) {
+              const newLen = calculateBranchLength(pFrom, pTo, ppm);
+              return { ...b, length_m: newLen };
+            }
+          }
+          return b;
+        });
+
+        onUpdateProject({
+          ...project,
+          branches: updatedBranches,
+          node_positions: updatedPositions,
+        });
+      }
+    }
+  };
+
+  // Handle Mouse Up
+  const handleMouseUp = () => {
+    setIsPanning(false);
+    setDraggingNodeId(null);
+  };
+
+  // Node Click Handlers
+  const handleNodeClick = (nodeId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+
+    // Check if user was dragging or clicking
+    const distMoved = Math.hypot(
+      e.clientX - nodeMouseDownPosRef.current.x,
+      e.clientY - nodeMouseDownPosRef.current.y
+    );
+    if (distMoved >= 6) {
+      // Drag action completed, do not open edit modal
+      return;
+    }
+
+    // In Select tool: select node and open edit modal
+    if (activeTool === 'select') {
+      setSelectedNodeId(nodeId);
+      setSelectedBranchId(null);
+      setEditingNodeId(nodeId);
+      return;
+    }
+
+    // In Trace Branch tool:
+    if (activeTool === 'trace_branch') {
+      if (!traceStartNode) {
+        // Start branch from this node
+        setTraceStartNode(nodeId);
+      } else if (traceStartNode !== nodeId) {
+        // Complete branch between start node and this node!
+        createTracedBranch(traceStartNode, nodeId);
+        setTraceStartNode(null);
+      }
+    }
+  };
+
+  // Create a traced branch between two nodes
+  const createTracedBranch = (nodeA: string, nodeB: string) => {
+    const posA = project.node_positions?.[nodeA];
+    const posB = project.node_positions?.[nodeB];
+    if (!posA || !posB) return;
+
+    // Propose sequential branch ID
+    let nextBranchId = 'BR_01';
+    if (project.branches.length > 0) {
+      const last = project.branches[project.branches.length - 1];
+      nextBranchId = incrementIdentifier(last.branch_id);
+      while (project.branches.some((b) => b.branch_id === nextBranchId)) {
+        nextBranchId = incrementIdentifier(nextBranchId);
+      }
+    }
+
+    // Calculate length in meters
+    const ppm = currentLevelPlan?.pixelsPerMeter || 0;
+    const lenM = ppm > 0 ? calculateBranchLength(posA, posB, ppm) : 5.0;
+
+    const newBranch: Branch = {
+      branch_id: nextBranchId,
+      node_from: nodeA,
+      node_to: nodeB,
+      level: activeLevel,
+      branch_type: 'horizontal',
+      length_m: Math.max(lenM, 0.5),
+      tray_height_mm: project.parameters.default_tray_height_mm || 60,
+      is_manual_length: false,
+    };
+
+    onUpdateProject({
+      ...project,
+      branches: [...project.branches, newBranch],
+    });
+  };
+
+  // Confirm scale calibration
+  const handleConfirmScale = (ppm: number, knownDistanceM: number) => {
+    const updatedPlans: Record<string, LevelPlanMetadata> = {
+      ...(project.floor_plans || {}),
+      [activeLevel]: {
+        level: activeLevel,
+        fileName: currentLevelPlan?.fileName || 'floor_plan',
+        pageNumber: currentLevelPlan?.pageNumber || 1,
+        pixelsPerMeter: ppm,
+        knownDistanceM: knownDistanceM,
+        imageWidth: drawingSize.width,
+        imageHeight: drawingSize.height,
+        calibrationPoints: [calibPoint1!, calibPoint2!],
+      },
+    };
+
+    // Recalculate existing branches on this level unless they have manual length override
+    const positions = project.node_positions || {};
+    const updatedBranches = project.branches.map((b) => {
+      if (b.level !== activeLevel || b.branch_type === 'vertical' || b.is_manual_length) {
+        return b;
+      }
+      const p1 = positions[b.node_from];
+      const p2 = positions[b.node_to];
+      if (p1 && p2) {
+        return {
+          ...b,
+          length_m: calculateBranchLength(p1, p2, ppm),
+        };
+      }
+      return b;
+    });
+
+    onUpdateProject({
+      ...project,
+      floor_plans: updatedPlans,
+      branches: updatedBranches,
+    });
+
+    setCalibPoint1(null);
+    setCalibPoint2(null);
+    setActiveTool('select');
+  };
+
+  // Confirm Node Placement
+  const handleConfirmNodePlacement = (nodeId: string, pt: Point, elevationM?: number) => {
+    const updatedPositions: Record<string, NodeCanvasPosition> = {
+      ...(project.node_positions || {}),
+      [nodeId]: {
+        x: Math.round(pt.x),
+        y: Math.round(pt.y),
+        level: activeLevel,
+        elevation_m: elevationM,
+      },
+    };
+
+    onUpdateProject({
+      ...project,
+      node_positions: updatedPositions,
+    });
+
+    setPlacementPoint(null);
+    setIsPlacementModalOpen(false);
+  };
+
+  // Confirm Vertical Riser
+  const handleConfirmRiser = (payload: {
+    branchId: string;
+    sourceNode: string;
+    targetNode: string;
+    targetLevel: string;
+    heightM: number;
+    targetPosition: NodeCanvasPosition;
+  }) => {
+    const newRiserBranch: Branch = {
+      branch_id: payload.branchId,
+      node_from: payload.sourceNode,
+      node_to: payload.targetNode,
+      level: activeLevel,
+      branch_type: 'vertical',
+      length_m: payload.heightM,
+      is_manual_length: true,
+    };
+
+    const updatedPositions = {
+      ...(project.node_positions || {}),
+      [payload.targetNode]: payload.targetPosition,
+    };
+
+    onUpdateProject({
+      ...project,
+      branches: [...project.branches, newRiserBranch],
+      node_positions: updatedPositions,
+    });
+  };
+
+  // Node deletion with cascade check
+  const requestDeleteNode = (nodeId: string) => {
+    const connectedBranches = project.branches.filter(
+      (b) => b.node_from === nodeId || b.node_to === nodeId
+    );
+    if (connectedBranches.length > 0) {
+      setCascadeNodeToDelete(nodeId);
+    } else {
+      executeDeleteNode(nodeId, false);
+    }
+  };
+
+  const executeDeleteNode = (nodeId: string, cascadeBranches: boolean) => {
+    const updatedPositions = { ...(project.node_positions || {}) };
+    delete updatedPositions[nodeId];
+
+    let updatedBranches = project.branches;
+    if (cascadeBranches) {
+      updatedBranches = project.branches.filter(
+        (b) => b.node_from !== nodeId && b.node_to !== nodeId
+      );
+    }
+
+    onUpdateProject({
+      ...project,
+      node_positions: updatedPositions,
+      branches: updatedBranches,
+    });
+
+    if (selectedNodeId === nodeId) setSelectedNodeId(null);
+    setCascadeNodeToDelete(null);
+  };
+
+  // Delete Branch
+  const handleDeleteBranch = (branchId: string) => {
+    onUpdateProject({
+      ...project,
+      branches: project.branches.filter((b) => b.branch_id !== branchId),
+    });
+    if (selectedBranchId === branchId) setSelectedBranchId(null);
+  };
+
+  // Save edited node (supports rename with full cascade, elevation, and level reassignment)
+  const handleSaveEditedNode = (payload: {
+    oldId: string;
+    newId: string;
+    elevationM?: number;
+    level: string;
+  }) => {
+    const { oldId, newId, elevationM, level } = payload;
+    const currentPos = project.node_positions?.[oldId];
+    if (!currentPos) return;
+
+    const isRenamed = oldId !== newId;
+
+    // 1. Update node_positions
+    const updatedPositions: Record<string, NodeCanvasPosition> = {
+      ...(project.node_positions || {}),
+    };
+    if (isRenamed) {
+      delete updatedPositions[oldId];
+    }
+    updatedPositions[newId] = {
+      ...currentPos,
+      elevation_m: elevationM,
+      level: level,
+    };
+
+    // 2. Cascade rename across branches
+    let updatedBranches = project.branches;
+    if (isRenamed) {
+      updatedBranches = updatedBranches.map((b) => {
+        let changed = false;
+        let from = b.node_from;
+        let to = b.node_to;
+        if (from === oldId) {
+          from = newId;
+          changed = true;
+        }
+        if (to === oldId) {
+          to = newId;
+          changed = true;
+        }
+        return changed ? { ...b, node_from: from, node_to: to } : b;
+      });
+    }
+
+    // 3. Cascade rename across cables
+    let updatedCables = project.cables;
+    if (isRenamed) {
+      updatedCables = updatedCables.map((c) => {
+        let changed = false;
+        let src = c.source_node;
+        let dst = c.dest_node;
+        if (src === oldId) {
+          src = newId;
+          changed = true;
+        }
+        if (dst === oldId) {
+          dst = newId;
+          changed = true;
+        }
+        return changed ? { ...c, source_node: src, dest_node: dst } : c;
+      });
+    }
+
+    // 4. Cascade rename across node fittings
+    let updatedFittings = project.node_fittings;
+    if (isRenamed && updatedFittings && updatedFittings[oldId]) {
+      updatedFittings = { ...updatedFittings };
+      updatedFittings[newId] = {
+        ...updatedFittings[oldId],
+        node_id: newId,
+      };
+      delete updatedFittings[oldId];
+    }
+
+    onUpdateProject({
+      ...project,
+      node_positions: updatedPositions,
+      branches: updatedBranches,
+      cables: updatedCables,
+      node_fittings: updatedFittings,
+    });
+
+    if (selectedNodeId === oldId) {
+      setSelectedNodeId(newId);
+    }
+    if (traceStartNode === oldId) {
+      setTraceStartNode(newId);
+    }
+    setEditingNodeId(null);
+  };
+
+  // Select page from PDF
+  const handleSelectPdfPage = async (pageNumber: number) => {
+    if (!currentPlanBuffer || !canvasRef.current) return;
+    try {
+      const dims = await renderPdfPageToCanvas(currentPlanBuffer, pageNumber, canvasRef.current, 1.2);
+      setDrawingSize(dims);
+
+      const updatedPlans = {
+        ...(project.floor_plans || {}),
+        [activeLevel]: {
+          ...(currentLevelPlan || {
+            level: activeLevel,
+            fileName: 'drawing.pdf',
+            pixelsPerMeter: 0,
+            knownDistanceM: 0,
+          }),
+          pageNumber,
+          imageWidth: dims.width,
+          imageHeight: dims.height,
+        },
+      };
+
+      onUpdateProject({
+        ...project,
+        floor_plans: updatedPlans,
+      });
+    } catch (err) {
+      console.error('Error changing PDF page:', err);
+    }
+  };
+
+  // Filter branches and nodes on active level
+  const activeLevelBranches = useMemo(() => {
+    return project.branches.filter((b) => b.level === activeLevel);
+  }, [project.branches, activeLevel]);
+
+  const activeLevelNodes = useMemo(() => {
+    if (!project.node_positions) return [];
+    return Object.entries(project.node_positions).filter(
+      ([_, pos]) => pos.level === activeLevel
+    );
+  }, [project.node_positions, activeLevel]);
+
+  // Rubber-band line target calculation for branch tracing
+  const traceEndPoint = useMemo(() => {
+    if (!traceStartNode || !project.node_positions) return null;
+    const startPos = project.node_positions[traceStartNode];
+    if (!startPos) return null;
+
+    if (snappedNodeUnderMouse && project.node_positions[snappedNodeUnderMouse]) {
+      return project.node_positions[snappedNodeUnderMouse];
+    }
+
+    if (isShiftPressed) {
+      return applyOrthogonalSnap(startPos, mousePos);
+    }
+
+    return mousePos;
+  }, [traceStartNode, project.node_positions, snappedNodeUnderMouse, isShiftPressed, mousePos]);
+
+  // Live real-time length tooltip during branch tracing
+  const traceLengthM = useMemo(() => {
+    if (!traceStartNode || !traceEndPoint || !project.node_positions) return 0;
+    const startPos = project.node_positions[traceStartNode];
+    if (!startPos) return 0;
+    const ppm = currentLevelPlan?.pixelsPerMeter || 0;
+    return calculateBranchLength(startPos, traceEndPoint, ppm);
+  }, [traceStartNode, traceEndPoint, project.node_positions, currentLevelPlan?.pixelsPerMeter]);
+
+  return (
+    <div className="flex flex-col h-full bg-slate-100 border border-slate-200 rounded-lg overflow-hidden shadow-xs">
+      {/* Hidden file input */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        onChange={handleFileUpload}
+        accept=".pdf,image/png,image/jpeg,image/webp"
+        className="hidden"
+      />
+
+      {/* Floor Plan Viewer Toolbar */}
+      <FloorPlanToolbar
+        activeLevel={activeLevel}
+        allLevels={allLevels}
+        onSelectLevel={setActiveLevel}
+        onAddLevel={() => {
+          const newName = prompt('Enter new elevation level name (e.g. Level 2, Mezzanine):');
+          if (newName && newName.trim()) setActiveLevel(newName.trim());
+        }}
+        planMetadata={currentLevelPlan}
+        activeTool={activeTool}
+        onSelectTool={setActiveTool}
+        onUploadClick={() => fileInputRef.current?.click()}
+        onOpenSheetPicker={() => setIsPagePickerOpen(true)}
+        isPdf={isPdfPlan}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onZoomFit={handleZoomFit}
+        zoomLevel={zoom}
+        rotation={rotation}
+        onRotate={handleRotate}
+        onOpenCalibrateModal={() => {
+          if (currentLevelPlan?.pixelsPerMeter) {
+            setIsCalibrateModalOpen(true);
+          } else {
+            setActiveTool('calibrate');
+          }
+        }}
+        drawerOpen={drawerOpen}
+        onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
+      />
+
+      {/* Main Interactive Drawing Viewport */}
+      <div
+        ref={containerRef}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        className={`relative flex-1 min-h-[650px] bg-slate-900 select-none overflow-hidden overscroll-contain touch-none ${
+          activeTool === 'select'
+            ? isPanning
+              ? 'cursor-grabbing'
+              : 'cursor-grab'
+            : activeTool === 'calibrate'
+            ? 'cursor-crosshair'
+            : activeTool === 'add_node'
+            ? 'cursor-cell'
+            : 'cursor-crosshair'
+        }`}
+      >
+        {/* GPU Transformed Layer */}
+        <div
+          style={{
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg)`,
+            transformOrigin: '0 0',
+            width: drawingSize.width,
+            height: drawingSize.height,
+          }}
+          className="absolute left-0 top-0 pointer-events-auto"
+        >
+          {/* HTML5 Canvas (Renders floor plan underlay) */}
+          <canvas
+            ref={canvasRef}
+            width={drawingSize.width}
+            height={drawingSize.height}
+            className="absolute left-0 top-0 block bg-white shadow-2xl pointer-events-none"
+          />
+
+          {/* Interactive SVG Overlay (Matching Canvas Dimensions) */}
+          <svg
+            width={drawingSize.width}
+            height={drawingSize.height}
+            viewBox={`0 0 ${drawingSize.width} ${drawingSize.height}`}
+            className="absolute left-0 top-0 pointer-events-auto"
+          >
+            {/* Defs for gradients & markers */}
+            <defs>
+              <filter id="nodeGlow" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy="2" stdDeviation="3" floodColor="#3b82f6" floodOpacity="0.4" />
+              </filter>
+              <filter id="branchShadow" x="-10%" y="-10%" width="120%" height="120%">
+                <feDropShadow dx="0" dy="1" stdDeviation="2" floodColor="#000000" floodOpacity="0.25" />
+              </filter>
+            </defs>
+
+            {/* Traced Cable Tray Branches */}
+            {activeLevelBranches.map((branch) => {
+              const posA = project.node_positions?.[branch.node_from];
+              const posB = project.node_positions?.[branch.node_to];
+              if (!posA || !posB) return null;
+
+              const isSelected = selectedBranchId === branch.branch_id;
+              const isVertical = branch.branch_type === 'vertical';
+              const midX = (posA.x + posB.x) / 2;
+              const midY = (posA.y + posB.y) / 2;
+
+              return (
+                <g
+                  key={branch.branch_id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedBranchId(branch.branch_id);
+                    setSelectedNodeId(null);
+                  }}
+                  className="cursor-pointer group"
+                >
+                  {/* Invisible wide hit target */}
+                  <line
+                    x1={posA.x}
+                    y1={posA.y}
+                    x2={posB.x}
+                    y2={posB.y}
+                    stroke="transparent"
+                    strokeWidth={22}
+                  />
+
+                  {/* Tray Run Line */}
+                  <line
+                    x1={posA.x}
+                    y1={posA.y}
+                    x2={posB.x}
+                    y2={posB.y}
+                    stroke={
+                      isSelected
+                        ? '#3b82f6'
+                        : isVertical
+                        ? '#10b981'
+                        : '#0284c7'
+                    }
+                    strokeWidth={isSelected ? 6 : 4}
+                    strokeDasharray={isVertical ? '6,4' : undefined}
+                    strokeLinecap="round"
+                    filter="url(#branchShadow)"
+                  />
+
+                  {/* Branch Length Tag Badge */}
+                  <g transform={`translate(${midX}, ${midY}) rotate(${-rotation})`}>
+                    <rect
+                      x={-28}
+                      y={-10}
+                      width={56}
+                      height={20}
+                      rx={4}
+                      fill={isSelected ? '#1e40af' : '#0f172a'}
+                      fillOpacity={0.88}
+                      stroke={isSelected ? '#60a5fa' : '#334155'}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={0}
+                      y={4}
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontSize={10}
+                      fontWeight="600"
+                      fontFamily="monospace"
+                    >
+                      {branch.length_m.toFixed(1)}m
+                    </text>
+                  </g>
+                </g>
+              );
+            })}
+
+            {/* Rubber-band Line for Active Branch Tracing */}
+            {traceStartNode && traceEndPoint && (
+              <g className="pointer-events-none">
+                <line
+                  x1={project.node_positions?.[traceStartNode]?.x || 0}
+                  y1={project.node_positions?.[traceStartNode]?.y || 0}
+                  x2={traceEndPoint.x}
+                  y2={traceEndPoint.y}
+                  stroke="#10b981"
+                  strokeWidth={3}
+                  strokeDasharray="4,4"
+                  strokeLinecap="round"
+                />
+                {/* Floating length indicator */}
+                <g transform={`translate(${traceEndPoint.x + 15}, ${traceEndPoint.y - 15}) rotate(${-rotation})`}>
+                  <rect
+                    x={0}
+                    y={-16}
+                    width={70}
+                    height={22}
+                    rx={4}
+                    fill="#0f172a"
+                    stroke="#10b981"
+                    strokeWidth={1.5}
+                  />
+                  <text
+                    x={35}
+                    y={-2}
+                    textAnchor="middle"
+                    fill="#34d399"
+                    fontSize={11}
+                    fontWeight="bold"
+                    fontFamily="monospace"
+                  >
+                    {traceLengthM.toFixed(1)}m
+                  </text>
+                </g>
+              </g>
+            )}
+
+            {/* Calibration Reference Line */}
+            {activeTool === 'calibrate' && calibPoint1 && (
+              <g className="pointer-events-none">
+                <line
+                  x1={calibPoint1.x}
+                  y1={calibPoint1.y}
+                  x2={mousePos.x}
+                  y2={mousePos.y}
+                  stroke="#6366f1"
+                  strokeWidth={2.5}
+                  strokeDasharray="5,3"
+                />
+                <circle cx={calibPoint1.x} cy={calibPoint1.y} r={5} fill="#6366f1" />
+                <circle cx={mousePos.x} cy={mousePos.y} r={5} fill="#6366f1" />
+                <g transform={`translate(${mousePos.x + 12}, ${mousePos.y - 10}) rotate(${-rotation})`}>
+                  <rect x={0} y={-14} width={75} height={18} rx={3} fill="#1e1b4b" fillOpacity={0.9} />
+                  <text x={37} y={-1} textAnchor="middle" fill="#a5b4fc" fontSize={10} fontFamily="monospace">
+                    {calculateDistance(calibPoint1, mousePos).toFixed(1)} px
+                  </text>
+                </g>
+              </g>
+            )}
+
+            {/* Placed Nodes on Active Level */}
+            {activeLevelNodes.map(([nodeId, pos]) => {
+              const isSelected = selectedNodeId === nodeId;
+              const isSnapped = snappedNodeUnderMouse === nodeId;
+              const isTraceOrigin = traceStartNode === nodeId;
+
+              // Check if node has a vertical riser attached
+              const hasRiser = project.branches.some(
+                (b) => (b.node_from === nodeId || b.node_to === nodeId) && b.branch_type === 'vertical'
+              );
+
+              return (
+                <g
+                  key={nodeId}
+                  transform={`translate(${pos.x}, ${pos.y})`}
+                  onClick={(e) => handleNodeClick(nodeId, e)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setEditingNodeId(nodeId);
+                  }}
+                  onMouseDown={(e) => {
+                    if (activeTool === 'select' && e.button === 0) {
+                      e.stopPropagation();
+                      nodeMouseDownPosRef.current = { x: e.clientX, y: e.clientY };
+                      setDraggingNodeId(nodeId);
+                    }
+                  }}
+                  className="cursor-pointer"
+                >
+                  {/* Snap Ring in Branch Tracing mode */}
+                  {(isSnapped || isTraceOrigin) && (
+                    <circle
+                      r={18}
+                      fill="none"
+                      stroke={isTraceOrigin ? '#10b981' : '#3b82f6'}
+                      strokeWidth={2.5}
+                      strokeDasharray="3,3"
+                      className="animate-spin"
+                    />
+                  )}
+
+                  {/* Concentric circle if connected to a vertical riser */}
+                  {hasRiser && (
+                    <circle
+                      r={14}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth={2}
+                    />
+                  )}
+
+                  {/* Main Node Body */}
+                  <circle
+                    r={isSelected ? 10 : 8}
+                    fill={isSelected ? '#3b82f6' : hasRiser ? '#059669' : '#1e293b'}
+                    stroke="#ffffff"
+                    strokeWidth={2}
+                    filter="url(#nodeGlow)"
+                  />
+
+                  {/* Node Label Text */}
+                  <text
+                    x={0}
+                    y={-14}
+                    transform={rotation ? `rotate(${-rotation})` : undefined}
+                    textAnchor="middle"
+                    fill="#0f172a"
+                    stroke="#ffffff"
+                    strokeWidth={2.5}
+                    paintOrder="stroke"
+                    fontSize={11}
+                    fontWeight="bold"
+                    fontFamily="monospace"
+                  >
+                    {nodeId}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+
+        {/* Empty state hint if no floor plan uploaded */}
+        {!currentPlanBuffer && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-6">
+            <div className="bg-slate-900/85 backdrop-blur-md border border-slate-700/60 p-6 rounded-xl shadow-2xl max-w-md text-center pointer-events-auto space-y-3">
+              <div className="w-12 h-12 bg-blue-500/10 text-blue-400 rounded-full flex items-center justify-center mx-auto">
+                <Upload className="w-6 h-6" />
+              </div>
+              <h4 className="text-sm font-semibold text-white">
+                No Floor Plan Attached for {activeLevel}
+              </h4>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Upload an architectural PDF drawing or high-resolution PNG/JPG layout to trace cable trays directly on the plan.
+              </p>
+              <Button
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+                className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+              >
+                Upload Drawing (PDF / Image)
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Floating Tool Instructions Bar */}
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md text-white text-xs px-4 py-2 rounded-full border border-slate-700 shadow-xl flex items-center gap-3">
+          {activeTool === 'select' && (
+            <span>Drag drawing to pan &bull; Click node to inspect &bull; Drag node to relocate</span>
+          )}
+          {activeTool === 'calibrate' && (
+            <span>
+              {!calibPoint1
+                ? 'Click Point 1 on a known reference wall or column grid dimension'
+                : 'Click Point 2 to complete dimension reference line'}
+            </span>
+          )}
+          {activeTool === 'add_node' && (
+            <span>Click anywhere on the floor plan drawing to place an equipment/junction node</span>
+          )}
+          {activeTool === 'trace_branch' && (
+            <span>
+              {!traceStartNode
+                ? 'Click start node to begin cable tray run'
+                : 'Click target node to complete branch (Hold Shift for 0° / 45° / 90° snap)'}
+            </span>
+          )}
+        </div>
+
+        {/* Level Summary Drawer */}
+        <LevelDrawer
+          isOpen={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          activeLevel={activeLevel}
+          branches={project.branches}
+          nodePositions={project.node_positions || {}}
+          unplacedNodes={unplacedNodes}
+          onSelectNode={(id) => {
+            setSelectedNodeId(id);
+            setSelectedBranchId(null);
+          }}
+          onSelectBranch={(id) => {
+            setSelectedBranchId(id);
+            setSelectedNodeId(null);
+          }}
+          onDeleteBranch={handleDeleteBranch}
+          onDeleteNode={requestDeleteNode}
+          onEditNode={(id) => setEditingNodeId(id)}
+          onOpenRiserModal={(id) => {
+            setRiserSourceNode(id);
+            setIsRiserModalOpen(true);
+          }}
+          onPlaceUnplacedNode={(id) => {
+            setActiveTool('add_node');
+            setPlacementPoint({ x: drawingSize.width / 2, y: drawingSize.height / 2 });
+            setIsPlacementModalOpen(true);
+          }}
+        />
+      </div>
+
+      {/* Calibration Modal */}
+      <CalibrateModal
+        isOpen={isCalibrateModalOpen}
+        onClose={() => setIsCalibrateModalOpen(false)}
+        point1={calibPoint1 || currentLevelPlan?.calibrationPoints?.[0] || null}
+        point2={calibPoint2 || currentLevelPlan?.calibrationPoints?.[1] || null}
+        existingBranchesCount={activeLevelBranches.length}
+        manualBranchesCount={activeLevelBranches.filter((b) => b.is_manual_length).length}
+        onConfirm={handleConfirmScale}
+      />
+
+      {/* Node Placement Popover / Modal */}
+      <NodePlacementPopover
+        isOpen={isPlacementModalOpen}
+        onClose={() => setIsPlacementModalOpen(false)}
+        clickPoint={placementPoint}
+        activeLevel={activeLevel}
+        defaultNodeId={defaultNextNodeId}
+        availableOptions={availableOptions}
+        alreadyPlacedNodes={alreadyPlacedNodes}
+        onConfirm={handleConfirmNodePlacement}
+      />
+
+      {/* Vertical Riser Modal */}
+      {riserSourceNode && (
+        <RiserModal
+          isOpen={isRiserModalOpen}
+          onClose={() => setIsRiserModalOpen(false)}
+          sourceNodeId={riserSourceNode}
+          sourcePosition={project.node_positions?.[riserSourceNode] || null}
+          activeLevel={activeLevel}
+          allLevels={allLevels}
+          defaultBranchId={incrementIdentifier(
+            project.branches[project.branches.length - 1]?.branch_id || 'BR_01'
+          )}
+          onConfirm={handleConfirmRiser}
+        />
+      )}
+
+      {/* Edit Node Modal */}
+      {editingNodeId && (
+        <EditNodeModal
+          isOpen={Boolean(editingNodeId)}
+          onClose={() => setEditingNodeId(null)}
+          nodeId={editingNodeId}
+          position={project.node_positions?.[editingNodeId] || null}
+          allLevels={allLevels}
+          connectedBranches={project.branches.filter(
+            (b) => b.node_from === editingNodeId || b.node_to === editingNodeId
+          )}
+          connectedCables={project.cables.filter(
+            (c) => c.source_node === editingNodeId || c.dest_node === editingNodeId
+          )}
+          existingNodeIds={alreadyPlacedNodes}
+          onSave={handleSaveEditedNode}
+          onAddRiser={(nodeId) => {
+            setEditingNodeId(null);
+            setRiserSourceNode(nodeId);
+            setIsRiserModalOpen(true);
+          }}
+          onDeleteNode={(nodeId) => {
+            setEditingNodeId(null);
+            requestDeleteNode(nodeId);
+          }}
+        />
+      )}
+
+      {/* PDF Page Picker Modal */}
+      <PdfPagePickerModal
+        isOpen={isPagePickerOpen}
+        onClose={() => setIsPagePickerOpen(false)}
+        pdfData={currentPlanBuffer}
+        currentPage={currentLevelPlan?.pageNumber || 1}
+        onSelectPage={handleSelectPdfPage}
+      />
+
+      {/* Cascade Delete Confirmation Dialog */}
+      <Dialog
+        open={Boolean(cascadeNodeToDelete)}
+        onOpenChange={(open) => !open && setCascadeNodeToDelete(null)}
+      >
+        <DialogContent className="max-w-md p-6">
+          <DialogHeader>
+            <DialogTitle className="text-lg font-semibold flex items-center gap-2 text-red-600">
+              <AlertTriangle className="w-5 h-5 text-red-600" />
+              Delete Node with Connected Branches?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-600 mt-2">
+              Node <span className="font-mono font-bold text-slate-900">{cascadeNodeToDelete}</span> is currently connected to{' '}
+              <span className="font-bold text-red-600">
+                {project.branches.filter(
+                  (b) => b.node_from === cascadeNodeToDelete || b.node_to === cascadeNodeToDelete
+                ).length}
+              </span>{' '}
+              cable tray branch(es).
+            </DialogDescription>
+          </DialogHeader>
+
+          <p className="text-xs text-slate-500">
+            Deleting this node will also remove all cable tray branches connected to it. This action cannot be undone.
+          </p>
+
+          <DialogFooter className="mt-4 pt-3 border-t border-slate-200 flex justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCascadeNodeToDelete(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => executeDeleteNode(cascadeNodeToDelete!, true)}
+              className="bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5"
+            >
+              <Trash2 className="w-4 h-4" />
+              Delete Node &amp; Branches
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export default FloorPlanViewer;

@@ -23,6 +23,8 @@ class ProjectModel(Base):
     description = Column(Text, nullable=True, default="")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    floor_plans = Column(JSON, default=dict, nullable=False)
+    node_positions = Column(JSON, default=dict, nullable=False)
 
     parameters = relationship(
         "ProjectParametersModel",
@@ -106,6 +108,7 @@ class BranchModel(Base):
     tray_height_mm = Column(Float, nullable=True)
     mounting_type = Column(String(64), nullable=True)
     weight_override_kg_m = Column(Float, nullable=True)
+    is_manual_length = Column(Boolean, default=False, nullable=False)
 
     project = relationship("ProjectModel", back_populates="branches")
 

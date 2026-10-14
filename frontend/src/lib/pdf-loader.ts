@@ -1,0 +1,106 @@
+/**
+ * Client-side PDF rendering utility using pdfjs-dist.
+ * Always run in browser context only.
+ */
+
+let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+
+async function getPdfJs() {
+  if (typeof window === 'undefined') {
+    throw new Error('PDF rendering is only supported in browser environments.');
+  }
+
+  if (!pdfjsPromise) {
+    pdfjsPromise = import('pdfjs-dist').then((pdfjs) => {
+      pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+      return pdfjs;
+    });
+  }
+
+  return pdfjsPromise;
+}
+
+export interface PdfDocumentInfo {
+  numPages: number;
+}
+
+export interface RenderedPageDimensions {
+  width: number;
+  height: number;
+}
+
+export async function getPdfDocumentInfo(data: ArrayBuffer): Promise<PdfDocumentInfo> {
+  const pdfjs = await getPdfJs();
+  const loadingTask = pdfjs.getDocument({ data });
+  const pdfDoc = await loadingTask.promise;
+  return {
+    numPages: pdfDoc.numPages,
+  };
+}
+
+export async function renderPdfPageToCanvas(
+  data: ArrayBuffer,
+  pageNumber: number,
+  canvas: HTMLCanvasElement,
+  scale: number = 1.5
+): Promise<RenderedPageDimensions> {
+  const pdfjs = await getPdfJs();
+  const loadingTask = pdfjs.getDocument({ data: data.slice(0) });
+  const pdfDoc = await loadingTask.promise;
+  const page = await pdfDoc.getPage(pageNumber);
+
+  const viewport = page.getViewport({ scale });
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not get 2D rendering context from canvas.');
+
+  // Render PDF page into canvas context
+  const renderContext = {
+    canvasContext: ctx,
+    viewport: viewport,
+    canvas: canvas,
+  };
+
+  await page.render(renderContext).promise;
+
+  return {
+    width: viewport.width,
+    height: viewport.height,
+  };
+}
+
+export interface PageThumbnail {
+  pageNumber: number;
+  dataUrl: string;
+}
+
+export async function generatePdfThumbnails(
+  data: ArrayBuffer,
+  maxPages: number = 30
+): Promise<PageThumbnail[]> {
+  const pdfjs = await getPdfJs();
+  const loadingTask = pdfjs.getDocument({ data: data.slice(0) });
+  const pdfDoc = await loadingTask.promise;
+  const total = Math.min(pdfDoc.numPages, maxPages);
+  const thumbnails: PageThumbnail[] = [];
+
+  for (let i = 1; i <= total; i++) {
+    const page = await pdfDoc.getPage(i);
+    const viewport = page.getViewport({ scale: 0.2 }); // Small thumbnail
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = viewport.width;
+    thumbCanvas.height = viewport.height;
+    const ctx = thumbCanvas.getContext('2d');
+    if (ctx) {
+      await page.render({ canvasContext: ctx, viewport, canvas: thumbCanvas }).promise;
+      thumbnails.push({
+        pageNumber: i,
+        dataUrl: thumbCanvas.toDataURL('image/jpeg', 0.8),
+      });
+    }
+  }
+
+  return thumbnails;
+}

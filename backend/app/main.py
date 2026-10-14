@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from .database import engine, Base, SessionLocal, get_db
+from .database import engine, Base, SessionLocal, get_db, init_and_migrate_db
 from .db_models import *  # Ensure all models are registered with Base.metadata
 from .models import (
     CalculationRequest,
@@ -34,8 +34,8 @@ from .sample_generator import generate_sample_excel_workbook
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: ensure tables exist and seed default catalog & demo project
-    Base.metadata.create_all(bind=engine)
+    # Startup: ensure tables exist, migrate columns, and seed default catalog & demo project
+    init_and_migrate_db()
     db = SessionLocal()
     try:
         seed_cable_catalog(db)

@@ -123,6 +123,7 @@ class Branch(BaseModel):
     tray_height_mm: Optional[float] = Field(None, description="Tray side height in mm (defaults to global setting)", validation_alias=AliasChoices("tray_height_mm", "height_mm", "tray_height", "height"))
     mounting_type: Optional[str] = Field(None, description="Support mounting style: ceiling_trapeze or wall_cantilever", validation_alias=AliasChoices("mounting_type", "mounting", "support_type"))
     weight_override_kg_m: Optional[float] = Field(None, description="Optional manual override for branch linear weight", validation_alias=AliasChoices("weight_override_kg_m", "weight_override"))
+    is_manual_length: Optional[bool] = Field(False, description="Manual length override flag", validation_alias=AliasChoices("is_manual_length", "manual"))
 
     @field_validator("node_from", "node_to", mode="before")
     @classmethod
@@ -365,6 +366,8 @@ class ProjectCreate(BaseModel):
     branches: Optional[List[Branch]] = None
     cables: Optional[List[Cable]] = None
     node_fittings: Optional[Dict[str, NodeFittingConfig]] = None
+    floor_plans: Optional[Dict[str, Any]] = None
+    node_positions: Optional[Dict[str, Any]] = None
 
 
 class ProjectUpdate(BaseModel):
@@ -375,6 +378,8 @@ class ProjectUpdate(BaseModel):
     branches: Optional[List[Branch]] = None
     cables: Optional[List[Cable]] = None
     node_fittings: Optional[Dict[str, NodeFittingConfig]] = None
+    floor_plans: Optional[Dict[str, Any]] = None
+    node_positions: Optional[Dict[str, Any]] = None
 
 
 class ProjectSummary(BaseModel):
@@ -399,5 +404,7 @@ class ProjectDetail(BaseModel):
     branches: List[Branch] = []
     cables: List[Cable] = []
     node_fittings: Dict[str, NodeFittingConfig] = Field(default_factory=dict)
+    floor_plans: Dict[str, Any] = Field(default_factory=dict)
+    node_positions: Dict[str, Any] = Field(default_factory=dict)
     latest_calculation: Optional[CalculationResponse] = None
 

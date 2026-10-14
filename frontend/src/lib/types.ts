@@ -101,6 +101,7 @@ export interface Branch {
   tray_height_mm?: number;
   mounting_type?: SupportMountingType;
   weight_override_kg_m?: number;
+  is_manual_length?: boolean;
 }
 
 export interface Cable {
@@ -300,6 +301,25 @@ export interface CableCatalogItem {
   current_air_a?: number | null;
 }
 
+export interface LevelPlanMetadata {
+  level: string;
+  fileName: string;
+  pageNumber: number;
+  pixelsPerMeter: number;
+  calibrationPoints?: [{ x: number; y: number }, { x: number; y: number }];
+  knownDistanceM: number;
+  imageWidth: number;
+  imageHeight: number;
+  rotation?: number; // 0, 90, 180, 270 degrees clockwise
+}
+
+export interface NodeCanvasPosition {
+  x: number; // intrinsic drawing pixels
+  y: number; // intrinsic drawing pixels
+  level: string;
+  elevation_m?: number;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -314,6 +334,8 @@ export interface Project {
   cables: Cable[];
   node_fittings?: Record<string, NodeFittingConfig>;
   latest_calculation?: CalculationResponse | null;
+  floor_plans?: Record<string, LevelPlanMetadata>;
+  node_positions?: Record<string, NodeCanvasPosition>;
 }
 
 export interface ColumnMappingConfig {

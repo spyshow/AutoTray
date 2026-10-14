@@ -1,5 +1,16 @@
 from fastapi.testclient import TestClient
 from app.main import app
+from app.database import init_and_migrate_db, SessionLocal
+from app.seed import seed_cable_catalog, seed_demo_project_if_empty
+
+# Ensure database is migrated and seeded for tests
+init_and_migrate_db()
+_db = SessionLocal()
+try:
+    seed_cable_catalog(_db)
+    seed_demo_project_if_empty(_db)
+finally:
+    _db.close()
 
 client = TestClient(app)
 
@@ -153,3 +164,93 @@ def test_cable_catalog_endpoints():
     found = query_resp.json()
     assert len(found) == 1
     assert found[0]["od_mm"] == 62.5
+
+
+def test_project_floor_plans_and_manual_length():
+    proj_id = "PRJ_TEST_FLOORPLAN_01"
+    create_payload = {
+        "id": proj_id,
+        "name": "Floor Plan Tracing Project Test",
+        "code": "FP-001",
+        "description": "Validating floor plan metadata & manual length override",
+        "parameters": {
+            "default_tray_height_mm": 60.0
+        },
+        "branches": [
+            {
+                "branch_id": "BR_FP_01",
+                "node_from": "N01",
+                "node_to": "N02",
+                "level": "Level 1",
+                "branch_type": "horizontal",
+                "length_m": 12.5,
+                "is_manual_length": True,
+            }
+        ],
+        "cables": [],
+        "floor_plans": {
+            "Level 1": {
+                "level": "Level 1",
+                "fileName": "ground_floor_drawing.pdf",
+                "pageNumber": 1,
+                "pixelsPerMeter": 48.5,
+                "knownDistanceM": 6.0,
+                "imageWidth": 3200,
+                "imageHeight": 2400,
+            }
+        },
+        "node_positions": {
+            "N01": {"x": 450, "y": 620, "level": "Level 1"},
+            "N02": {"x": 1050, "y": 620, "level": "Level 1"},
+        },
+    }
+
+    # 1. Create project
+    create_resp = client.post("/api/v1/projects", json=create_payload)
+    assert create_resp.status_code == 200
+    created = create_resp.json()
+    assert created["id"] == proj_id
+    assert created["branches"][0]["is_manual_length"] is True
+    assert "Level 1" in created["floor_plans"]
+    assert created["floor_plans"]["Level 1"]["pixelsPerMeter"] == 48.5
+    assert "N01" in created["node_positions"]
+    assert created["node_positions"]["N01"]["x"] == 450
+
+    # 2. Get project
+    get_resp = client.get(f"/api/v1/projects/{proj_id}")
+    assert get_resp.status_code == 200
+    detail = get_resp.json()
+    assert detail["branches"][0]["is_manual_length"] is True
+    assert detail["floor_plans"]["Level 1"]["fileName"] == "ground_floor_drawing.pdf"
+    assert detail["node_positions"]["N02"]["y"] == 620
+
+    # 3. Update project
+    update_payload = {
+        "floor_plans": {
+            "Level 1": {
+                "level": "Level 1",
+                "fileName": "ground_floor_v2.pdf",
+                "pageNumber": 2,
+                "pixelsPerMeter": 50.0,
+                "knownDistanceM": 6.0,
+                "imageWidth": 3200,
+                "imageHeight": 2400,
+            }
+        },
+        "node_positions": {
+            "N01": {"x": 480, "y": 620, "level": "Level 1"},
+            "N02": {"x": 1080, "y": 620, "level": "Level 1"},
+            "N03": {"x": 1080, "y": 1200, "level": "Level 1"},
+        },
+    }
+    update_resp = client.put(f"/api/v1/projects/{proj_id}", json=update_payload)
+    assert update_resp.status_code == 200
+    updated = update_resp.json()
+    assert updated["floor_plans"]["Level 1"]["pixelsPerMeter"] == 50.0
+    assert updated["floor_plans"]["Level 1"]["fileName"] == "ground_floor_v2.pdf"
+    assert "N03" in updated["node_positions"]
+
+    # 4. Cleanup
+    del_resp = client.delete(f"/api/v1/projects/{proj_id}")
+    assert del_resp.status_code == 200
+

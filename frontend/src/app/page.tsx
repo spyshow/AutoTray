@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import {
   CalculationParameters,
   Branch,
@@ -9,6 +10,8 @@ import {
   Project,
   NodeFittingConfig,
   NodePortReducer,
+  LevelPlanMetadata,
+  NodeCanvasPosition,
 } from '@/lib/types';
 import { DEFAULT_PARAMETERS, SAMPLE_BRANCHES, SAMPLE_CABLES } from '@/lib/sample-data';
 import {
@@ -50,7 +53,20 @@ import {
   Sliders,
   Package,
   Settings,
+  MapPin,
 } from 'lucide-react';
+
+const FloorPlanViewer = dynamic(
+  () => import('@/components/floor-plan/floor-plan-viewer'),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[650px] w-full bg-slate-900 rounded-lg flex items-center justify-center text-slate-400">
+        Loading Floor Plan Viewer...
+      </div>
+    ),
+  }
+);
 
 export default function AutoTrayRouterPage() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -62,9 +78,12 @@ export default function AutoTrayRouterPage() {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [cables, setCables] = useState<Cable[]>([]);
   const [nodeConfigs, setNodeConfigs] = useState<Record<string, NodeFittingConfig>>({});
+  const [floorPlans, setFloorPlans] = useState<Record<string, LevelPlanMetadata>>({});
+  const [nodePositions, setNodePositions] = useState<Record<string, NodeCanvasPosition>>({});
+  const [activePlanLevel, setActivePlanLevel] = useState<string>('Level 1');
   const [calculationResult, setCalculationResult] = useState<CalculationResponse | null>(null);
 
-  const [activeTab, setActiveTab] = useState<string>('branches');
+  const [activeTab, setActiveTab] = useState<string>('cables');
   const [isMappingModalOpen, setIsMappingModalOpen] = useState(false);
   const [initialMappingScope, setInitialMappingScope] = useState<'both' | 'cables_only' | 'branches_only'>('both');
   const [isCalculating, setIsCalculating] = useState(false);
@@ -109,12 +128,14 @@ export default function AutoTrayRouterPage() {
     setBranches(proj.branches || []);
     setCables(proj.cables || []);
     setNodeConfigs(proj.node_fittings || {});
+    setFloorPlans(proj.floor_plans || {});
+    setNodePositions(proj.node_positions || {});
     if (proj.latest_calculation) {
       setCalculationResult(proj.latest_calculation);
     }
   };
 
-  // 2. Persist project changes whenever parameters, branches, cables, or nodeConfigs update
+  // 2. Persist project changes whenever parameters, branches, cables, nodeConfigs, floorPlans, or nodePositions update
   useEffect(() => {
     if (!isMountedRef.current || !activeProject) return;
 
@@ -124,12 +145,23 @@ export default function AutoTrayRouterPage() {
       branches,
       cables,
       node_fittings: nodeConfigs,
+      floor_plans: floorPlans,
+      node_positions: nodePositions,
     });
 
     setProjects(prev =>
       prev.map(p =>
         p.id === activeProject.id
-          ? { ...p, parameters, branches, cables, node_fittings: nodeConfigs, updatedAt: new Date().toISOString() }
+          ? {
+              ...p,
+              parameters,
+              branches,
+              cables,
+              node_fittings: nodeConfigs,
+              floor_plans: floorPlans,
+              node_positions: nodePositions,
+              updatedAt: new Date().toISOString(),
+            }
           : p
       )
     );
@@ -143,6 +175,8 @@ export default function AutoTrayRouterPage() {
           branches,
           cables,
           node_fittings: nodeConfigs,
+          floor_plans: floorPlans,
+          node_positions: nodePositions,
         });
         // Background sync calculated state into SQLite database without blocking UI
         calculateProjectInDatabase(activeProject.id).catch(() => {});
@@ -154,7 +188,13 @@ export default function AutoTrayRouterPage() {
     return () => {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
-  }, [parameters, branches, cables, nodeConfigs, activeProject?.id]);
+  }, [parameters, branches, cables, nodeConfigs, floorPlans, nodePositions, activeProject?.id]);
+
+  const handleUpdateFromFloorPlan = (updatedProj: Project) => {
+    if (updatedProj.branches) setBranches(updatedProj.branches);
+    if (updatedProj.floor_plans) setFloorPlans(updatedProj.floor_plans);
+    if (updatedProj.node_positions) setNodePositions(updatedProj.node_positions);
+  };
 
   // 3. Calculation Runner - always calculates against live in-memory state to avoid stale DB reads
   const runCalculation = useCallback(async () => {
@@ -524,58 +564,67 @@ export default function AutoTrayRouterPage() {
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4 mt-6">
           <div className="flex items-center justify-between border-b border-slate-200 pb-2 overflow-x-auto gap-2">
             <TabsList className="bg-white border border-slate-200 shadow-sm p-1 flex-wrap h-auto">
-              {/* STEP 1: Branches & Risers */}
-              <TabsTrigger
-                value="branches"
-                className="text-xs gap-1.5 font-semibold data-[state=active]:bg-indigo-50 data-[state=active]:text-indigo-700"
-              >
-                <Layers className="h-3.5 w-3.5 text-indigo-600" />
-                1. Branches &amp; Risers ({branches.length})
-              </TabsTrigger>
-
-              {/* STEP 2: Cables Schedule */}
+              {/* STEP 1: Cables Schedule */}
               <TabsTrigger
                 value="cables"
                 className="text-xs gap-1.5 font-semibold data-[state=active]:bg-blue-50 data-[state=active]:text-blue-700"
               >
                 <CableIcon className="h-3.5 w-3.5 text-blue-600" />
-                2. Cables Schedule ({cables.length})
+                1. Cables Schedule ({cables.length})
               </TabsTrigger>
 
-              {/* STEP 3: Nodes & Fittings */}
+              {/* STEP 2: Floor Plan & Tracing */}
+              <TabsTrigger
+                value="floor_plan"
+                className="text-xs gap-1.5 font-semibold data-[state=active]:bg-emerald-50 data-[state=active]:text-emerald-700"
+              >
+                <MapPin className="h-3.5 w-3.5 text-emerald-600" />
+                2. Floor Plan &amp; Tracing
+              </TabsTrigger>
+
+              {/* STEP 3: Branches & Risers */}
+              <TabsTrigger
+                value="branches"
+                className="text-xs gap-1.5 font-semibold data-[state=active]:bg-indigo-50 data-[state=active]:text-indigo-700"
+              >
+                <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                3. Branches &amp; Risers ({branches.length})
+              </TabsTrigger>
+
+              {/* STEP 4: Nodes & Fittings */}
               <TabsTrigger
                 value="nodes"
                 className="text-xs gap-1.5 font-semibold data-[state=active]:bg-purple-50 data-[state=active]:text-purple-700"
               >
                 <GitBranch className="h-3.5 w-3.5 text-purple-600" />
-                3. Nodes &amp; Fittings ({calculationResult?.nodes?.length || 0})
+                4. Nodes &amp; Fittings ({calculationResult?.nodes?.length || 0})
               </TabsTrigger>
 
-              {/* STEP 4: Multi-Level Plant Topology */}
+              {/* STEP 5: Multi-Level Plant Topology */}
               <TabsTrigger
                 value="graph"
                 className="text-xs gap-1.5 font-semibold data-[state=active]:bg-indigo-50 data-[state=active]:text-indigo-700"
               >
                 <Network className="h-3.5 w-3.5 text-indigo-600" />
-                4. Multi-Level Plant Topology
+                5. Multi-Level Plant Topology
               </TabsTrigger>
 
-              {/* STEP 5: Sizing Results Dashboard */}
+              {/* STEP 6: Sizing Results Dashboard */}
               <TabsTrigger
                 value="results"
                 className="text-xs gap-1.5 font-semibold data-[state=active]:bg-emerald-50 data-[state=active]:text-emerald-700"
               >
                 <LayoutDashboard className="h-3.5 w-3.5 text-emerald-600" />
-                5. Sizing Results Dashboard
+                6. Sizing Results Dashboard
               </TabsTrigger>
 
-              {/* STEP 6: Bill of Materials (BOM) */}
+              {/* STEP 7: Bill of Materials (BOM) */}
               <TabsTrigger
                 value="bom"
                 className="text-xs gap-1.5 font-semibold data-[state=active]:bg-amber-50 data-[state=active]:text-amber-800"
               >
                 <Package className="h-3.5 w-3.5 text-amber-600" />
-                6. Bill of Materials (BOM)
+                7. Bill of Materials (BOM)
               </TabsTrigger>
             </TabsList>
 
@@ -592,22 +641,7 @@ export default function AutoTrayRouterPage() {
             </TabsList>
           </div>
 
-          {/* TAB 1: Branches & Risers Table */}
-          <TabsContent value="branches">
-            <BranchesTable
-              branches={branches}
-              cables={cables}
-              defaultTrayHeight={parameters.default_tray_height_mm}
-              defaultMountingType={parameters.default_mounting_type || 'ceiling_trapeze'}
-              onUpdateBranch={handleUpdateBranch}
-              onAddBranch={handleAddBranch}
-              onDeleteBranch={handleDeleteBranch}
-              onDeleteMultipleBranches={handleDeleteMultipleBranches}
-              onDeleteAllBranches={handleDeleteAllBranches}
-            />
-          </TabsContent>
-
-          {/* TAB 2: Cables Schedule Table */}
+          {/* TAB 1: Cables Schedule Table */}
           <TabsContent value="cables">
             <CablesTable
               cables={cables}
@@ -625,6 +659,43 @@ export default function AutoTrayRouterPage() {
               }}
             />
           </TabsContent>
+
+          {/* TAB 2: Floor Plan & Visual Tracing */}
+          <TabsContent value="floor_plan">
+            <FloorPlanViewer
+              project={{
+                id: activeProject?.id || 'PRJ_DEFAULT',
+                name: activeProject?.name || 'Current Project',
+                code: activeProject?.code || 'PRJ',
+                parameters,
+                branches,
+                cables,
+                node_fittings: nodeConfigs,
+                floor_plans: floorPlans,
+                node_positions: nodePositions,
+              }}
+              onUpdateProject={handleUpdateFromFloorPlan}
+              activeLevel={activePlanLevel}
+              onActiveLevelChange={setActivePlanLevel}
+            />
+          </TabsContent>
+
+          {/* TAB 3: Branches & Risers Table */}
+          <TabsContent value="branches">
+            <BranchesTable
+              branches={branches}
+              cables={cables}
+              defaultTrayHeight={parameters.default_tray_height_mm}
+              defaultMountingType={parameters.default_mounting_type || 'ceiling_trapeze'}
+              onUpdateBranch={handleUpdateBranch}
+              onAddBranch={handleAddBranch}
+              onDeleteBranch={handleDeleteBranch}
+              onDeleteMultipleBranches={handleDeleteMultipleBranches}
+              onDeleteAllBranches={handleDeleteAllBranches}
+            />
+          </TabsContent>
+
+
 
           {/* TAB 3: Nodes & Fittings Table */}
           <TabsContent value="nodes">

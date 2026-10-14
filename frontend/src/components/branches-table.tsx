@@ -27,6 +27,7 @@ import {
   ArrowUpDown,
   MoveVertical,
   MoveHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 
 interface EditableCellInputProps {
@@ -546,23 +547,54 @@ export function BranchesTable({
         accessorKey: 'length_m',
         header: 'Length (m)',
         cell: ({ row }) => {
+          const isManual = Boolean(row.original.is_manual_length);
           return (
-            <EditableCellInput
-              type="number"
-              step="0.5"
-              min="0.5"
-              value={row.original.length_m}
-              onSave={newLen => {
-                const idx = branchesRef.current.indexOf(row.original);
-                if (idx !== -1) {
-                  onUpdateBranchRef.current(idx, {
-                    ...row.original,
-                    length_m: parseFloat(String(newLen)) || 1,
-                  });
-                }
-              }}
-              className="font-mono text-xs text-right border border-transparent hover:border-slate-300 focus:border-blue-500 bg-transparent px-1 py-0.5 rounded w-16 outline-none"
-            />
+            <div className="flex items-center gap-1.5 justify-end">
+              <EditableCellInput
+                type="number"
+                step="0.5"
+                min="0.5"
+                value={row.original.length_m}
+                onSave={newLen => {
+                  const idx = branchesRef.current.indexOf(row.original);
+                  if (idx !== -1) {
+                    onUpdateBranchRef.current(idx, {
+                      ...row.original,
+                      length_m: parseFloat(String(newLen)) || 1,
+                      is_manual_length: true,
+                    });
+                  }
+                }}
+                className="font-mono text-xs text-right border border-transparent hover:border-slate-300 focus:border-blue-500 bg-transparent px-1 py-0.5 rounded w-16 outline-none"
+              />
+              {isManual && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <span
+                    className="text-[9px] bg-amber-100 text-amber-800 font-semibold px-1 py-0.5 rounded border border-amber-200"
+                    title="Manual table override: won't be modified by floor plan scale adjustments"
+                  >
+                    Manual
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const idx = branchesRef.current.indexOf(row.original);
+                      if (idx !== -1) {
+                        onUpdateBranchRef.current(idx, {
+                          ...row.original,
+                          is_manual_length: false,
+                        });
+                      }
+                    }}
+                    className="p-0.5 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-100"
+                    title="Reset to Plan Measurement"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              )}
+            </div>
           );
         },
       },
