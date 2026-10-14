@@ -129,6 +129,31 @@ Tabs will be reordered to place **1. Cables Schedule** first, so equipment nodes
   - 47/47 backend tests passing (`pytest`).
   - Next.js production build succeeded (`npm run build`).
 
+---
+
+### Phase 9: Single-Click Node Selection & Multi-Segment Polyline Branch Tracing
+- **Goal:**
+  1. Fix the double-click initiation issue and enable immediate single-click completion upon selecting or snapping to the destination node.
+  2. Support drawing multi-segment runs with bends/corners (waypoints) between start and destination nodes, saving them as one single branch whose `length_m` is the exact sum of all segment lengths.
+- **Files Touched / Created:**
+  - `frontend/src/lib/types.ts`: Add optional `waypoints?: Point[]` to `Branch` interface.
+  - `frontend/src/lib/plan-math.ts`:
+    - `calculatePolylineLength(points: Point[], pixelsPerMeter: number): number`.
+    - `getPolylineMidpoint(points: Point[]): { point: Point; angleDeg: number }` for positioning the branch badge along the route.
+  - `frontend/src/tests/plan-math.test.mjs`: Unit test polyline length calculation with multiple corners/bends.
+  - `backend/app/models.py` & `backend/app/db_models.py` & `backend/app/crud.py` & `backend/app/database.py`: Add `waypoints` JSON column to `BranchModel` and Pydantic schemas with automatic SQLite migration.
+  - `frontend/src/components/floor-plan/floor-plan-viewer.tsx`:
+    - Restrict `distMoved >= 6` drag suppression strictly to `activeTool === 'select'`, eliminating the node double-click requirement.
+    - Enable single click on Node A to begin, intermediate canvas clicks to add bend waypoints, and single click on Node B (or clicking within snap radius) to finish.
+    - Render multi-segment branches and live tracing line as `<polyline>` with bend vertices and real-time cumulative meter length.
+    - Pressing Escape/Backspace pops the last waypoint.
+    - Recalculate multi-segment branch lengths when moving connected nodes.
+- **Proof of Correctness:**
+  - Unit tests in `plan-math.test.mjs` verifying multi-segment distance summing across bends.
+  - All frontend tests pass (`npm test`).
+  - All backend tests pass (`pytest`).
+  - Next.js production build compiles cleanly (`npm run build`).
+
 ## 3. GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |

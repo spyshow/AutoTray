@@ -5,7 +5,7 @@
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 
-async function getPdfJs() {
+export async function getPdfJs() {
   if (typeof window === 'undefined') {
     throw new Error('PDF rendering is only supported in browser environments.');
   }
@@ -31,10 +31,26 @@ export interface RenderedPageDimensions {
 
 export async function getPdfDocumentInfo(data: ArrayBuffer): Promise<PdfDocumentInfo> {
   const pdfjs = await getPdfJs();
-  const loadingTask = pdfjs.getDocument({ data });
+  const loadingTask = pdfjs.getDocument({ data: data.slice(0) });
   const pdfDoc = await loadingTask.promise;
   return {
     numPages: pdfDoc.numPages,
+  };
+}
+
+export async function getPdfPageDimensions(
+  data: ArrayBuffer,
+  pageNumber: number,
+  scale: number = 1.2
+): Promise<RenderedPageDimensions> {
+  const pdfjs = await getPdfJs();
+  const loadingTask = pdfjs.getDocument({ data: data.slice(0) });
+  const pdfDoc = await loadingTask.promise;
+  const page = await pdfDoc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale });
+  return {
+    width: Math.round(viewport.width),
+    height: Math.round(viewport.height),
   };
 }
 
@@ -42,7 +58,8 @@ export async function renderPdfPageToCanvas(
   data: ArrayBuffer,
   pageNumber: number,
   canvas: HTMLCanvasElement,
-  scale: number = 1.5
+  scale: number = 1.2,
+  onRenderTask?: (task: any) => void
 ): Promise<RenderedPageDimensions> {
   const pdfjs = await getPdfJs();
   const loadingTask = pdfjs.getDocument({ data: data.slice(0) });
@@ -50,8 +67,11 @@ export async function renderPdfPageToCanvas(
   const page = await pdfDoc.getPage(pageNumber);
 
   const viewport = page.getViewport({ scale });
-  canvas.width = viewport.width;
-  canvas.height = viewport.height;
+  const targetW = Math.round(viewport.width);
+  const targetH = Math.round(viewport.height);
+
+  if (canvas.width !== targetW) canvas.width = targetW;
+  if (canvas.height !== targetH) canvas.height = targetH;
 
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not get 2D rendering context from canvas.');
@@ -63,11 +83,16 @@ export async function renderPdfPageToCanvas(
     canvas: canvas,
   };
 
-  await page.render(renderContext).promise;
+  const renderTask = page.render(renderContext);
+  if (onRenderTask) {
+    onRenderTask(renderTask);
+  }
+
+  await renderTask.promise;
 
   return {
-    width: viewport.width,
-    height: viewport.height,
+    width: targetW,
+    height: targetH,
   };
 }
 

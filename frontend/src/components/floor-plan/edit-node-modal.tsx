@@ -211,7 +211,7 @@ export function EditNodeModal({
                   onClose();
                   onAddRiser(nodeId);
                 }}
-                className="text-xs text-emerald-700 border-emerald-200 hover:bg-emerald-50 h-8 flex items-center gap-1"
+                className="text-xs text-purple-700 border-purple-200 hover:bg-purple-50 h-8 flex items-center gap-1"
                 title="Add vertical riser from this node"
               >
                 <ArrowUpCircle className="w-3.5 h-3.5" />

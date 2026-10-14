@@ -63,6 +63,7 @@ def db_project_to_detail(p: ProjectModel) -> ProjectDetail:
             mounting_type=b.mounting_type,
             weight_override_kg_m=b.weight_override_kg_m,
             is_manual_length=bool(getattr(b, "is_manual_length", False)),
+            waypoints=getattr(b, "waypoints", None) or [],
         )
         for b in p.branches
     ]
@@ -207,6 +208,7 @@ def create_project(db: Session, project_in: ProjectCreate) -> ProjectDetail:
                 mounting_type=b.mounting_type,
                 weight_override_kg_m=b.weight_override_kg_m,
                 is_manual_length=bool(b.is_manual_length),
+                waypoints=b.waypoints or [],
             )
             db.add(bm)
 
@@ -306,6 +308,7 @@ def update_project(db: Session, project_id: str, project_in: ProjectUpdate) -> O
                 mounting_type=b.mounting_type,
                 weight_override_kg_m=b.weight_override_kg_m,
                 is_manual_length=bool(b.is_manual_length),
+                waypoints=b.waypoints or [],
             )
             db.add(bm)
 

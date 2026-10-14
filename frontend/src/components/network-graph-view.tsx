@@ -649,7 +649,7 @@ export function NetworkGraphView({ branches, results, cables }: NetworkGraphView
                 })}
 
                 {/* Draw Mind Map Branches (Curved Bezier Edges) */}
-                {branches.map(b => {
+                {branches.map((b, bIdx) => {
                   const c1 = nodeCoords[b.node_from];
                   const c2 = nodeCoords[b.node_to];
                   // If either endpoint is collapsed / hidden, do not draw
@@ -685,7 +685,7 @@ export function NetworkGraphView({ branches, results, cables }: NetworkGraphView
 
                   return (
                     <g
-                      key={b.branch_id}
+                      key={`${b.branch_id}-${b.node_from}-${b.node_to}-${bIdx}`}
                       onClick={() => setSelectedBranchId(b.branch_id)}
                       className="cursor-pointer group"
                     >

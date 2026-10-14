@@ -11,18 +11,20 @@ import {
   Point,
   calculateDistance,
   calculateBranchLength,
+  calculatePolylineLength,
   applyOrthogonalSnap,
   findNearestNode,
   screenToIntrinsic,
   calculateRotatedCenter,
   calculateBranchBadgeLayout,
+  calculateZoomPan,
 } from '@/lib/plan-math';
 import {
   savePlanBlob,
   getPlanBlob,
   deletePlanBlob,
 } from '@/lib/plan-storage';
-import { renderPdfPageToCanvas } from '@/lib/pdf-loader';
+import { renderPdfPageToCanvas, getPdfPageDimensions } from '@/lib/pdf-loader';
 import { incrementIdentifier, getNextBranchId } from '@/lib/utils';
 import { FloorPlanToolbar, FloorPlanTool } from './floor-plan-toolbar';
 import { CalibrateModal } from './calibrate-modal';
@@ -76,6 +78,10 @@ export function FloorPlanViewer({
     setInternalLevel(lvl);
   };
 
+  // Active level metadata
+  const currentLevelPlan: LevelPlanMetadata | undefined = project.floor_plans?.[activeLevel];
+  const rotation = currentLevelPlan?.rotation || 0;
+
   // Tool selection
   const [activeTool, setActiveTool] = useState<FloorPlanTool>('select');
 
@@ -85,16 +91,46 @@ export function FloorPlanViewer({
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef<Point>({ x: 0, y: 0 });
 
+  // Synchronized refs to avoid stale closures during rapid wheel events and mouse events
+  const panRef = useRef<Point>(pan);
+  const zoomRef = useRef<number>(zoom);
+
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
+
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
   // Canvas & container refs
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Background drawing dimensions
-  const [drawingSize, setDrawingSize] = useState<{ width: number; height: number }>({
-    width: 2000,
-    height: 1500,
-  });
+  // Background drawing dimensions - initialized from stored plan metadata if available
+  const [drawingSize, setDrawingSize] = useState<{ width: number; height: number }>(() => ({
+    width: currentLevelPlan?.imageWidth || 2000,
+    height: currentLevelPlan?.imageHeight || 1500,
+  }));
+
+  // Synchronize drawingSize whenever currentLevelPlan metadata provides dimensions
+  useEffect(() => {
+    if (currentLevelPlan?.imageWidth && currentLevelPlan?.imageHeight) {
+      setDrawingSize((prev) => {
+        if (
+          prev.width === currentLevelPlan.imageWidth &&
+          prev.height === currentLevelPlan.imageHeight
+        ) {
+          return prev;
+        }
+        return {
+          width: currentLevelPlan.imageWidth!,
+          height: currentLevelPlan.imageHeight!,
+        };
+      });
+    }
+  }, [currentLevelPlan?.imageWidth, currentLevelPlan?.imageHeight]);
 
   // Cached plan binary in memory
   const [currentPlanBuffer, setCurrentPlanBuffer] = useState<ArrayBuffer | null>(null);
@@ -107,8 +143,27 @@ export function FloorPlanViewer({
 
   // Branch tracing state
   const [traceStartNode, setTraceStartNode] = useState<string | null>(null);
+  const [traceWaypoints, setTraceWaypoints] = useState<Point[]>([]);
+  const traceStartNodeRef = useRef<string | null>(null);
+  const traceWaypointsRef = useRef<Point[]>([]);
   const [mousePos, setMousePos] = useState<Point>({ x: 0, y: 0 });
   const [isShiftPressed, setIsShiftPressed] = useState(false);
+
+  useEffect(() => {
+    traceStartNodeRef.current = traceStartNode;
+  }, [traceStartNode]);
+
+  useEffect(() => {
+    traceWaypointsRef.current = traceWaypoints;
+  }, [traceWaypoints]);
+
+  // Reset tracing state when switching tools or levels
+  useEffect(() => {
+    if (activeTool !== 'trace_branch') {
+      setTraceStartNode(null);
+      setTraceWaypoints([]);
+    }
+  }, [activeTool, activeLevel]);
 
   // Node placement state
   const [placementPoint, setPlacementPoint] = useState<Point | null>(null);
@@ -135,10 +190,6 @@ export function FloorPlanViewer({
   // Cascade delete dialog
   const [cascadeNodeToDelete, setCascadeNodeToDelete] = useState<string | null>(null);
 
-  // Active level metadata
-  const currentLevelPlan: LevelPlanMetadata | undefined = project.floor_plans?.[activeLevel];
-  const rotation = currentLevelPlan?.rotation || 0;
-
   // Helper to convert screen mouse coords to intrinsic drawing coordinates (accounting for rotation)
   const getIntrinsicPoint = useCallback(
     (clientX: number, clientY: number): Point => {
@@ -148,17 +199,17 @@ export function FloorPlanViewer({
         x: clientX - rect.left,
         y: clientY - rect.top,
       };
-      return screenToIntrinsic(screenPt, pan, zoom, rotation);
+      return screenToIntrinsic(screenPt, panRef.current, zoomRef.current, rotation);
     },
-    [pan, zoom, rotation]
+    [rotation]
   );
 
-  // Load plan from IndexedDB when level changes
+  // Load plan binary from IndexedDB when level or project changes
   useEffect(() => {
     let isCancelled = false;
 
     async function loadLevelPlan() {
-      if (!project.id) return;
+      if (!project.id || project.id === 'PRJ_DEFAULT') return;
       try {
         const record = await getPlanBlob(project.id, activeLevel);
         if (isCancelled) return;
@@ -170,34 +221,11 @@ export function FloorPlanViewer({
           } else {
             buffer = await (record.blob as Blob).arrayBuffer();
           }
+          if (isCancelled) return;
 
-          setCurrentPlanBuffer(buffer);
           const isPdf = record.mimeType === 'application/pdf' || record.id.endsWith('.pdf');
           setIsPdfPlan(isPdf);
-
-          if (canvasRef.current) {
-            if (isPdf) {
-              const pageNum = currentLevelPlan?.pageNumber || 1;
-              const dims = await renderPdfPageToCanvas(buffer, pageNum, canvasRef.current, 1.2);
-              setDrawingSize(dims);
-            } else {
-              // Image
-              const blob = new Blob([buffer], { type: record.mimeType });
-              const url = URL.createObjectURL(blob);
-              const img = new Image();
-              img.onload = () => {
-                if (canvasRef.current) {
-                  canvasRef.current.width = img.naturalWidth;
-                  canvasRef.current.height = img.naturalHeight;
-                  const ctx = canvasRef.current.getContext('2d');
-                  ctx?.drawImage(img, 0, 0);
-                  setDrawingSize({ width: img.naturalWidth, height: img.naturalHeight });
-                  URL.revokeObjectURL(url);
-                }
-              };
-              img.src = url;
-            }
-          }
+          setCurrentPlanBuffer(buffer);
         } else {
           // No plan stored for this level
           setCurrentPlanBuffer(null);
@@ -216,17 +244,123 @@ export function FloorPlanViewer({
     return () => {
       isCancelled = true;
     };
-  }, [project.id, activeLevel, currentLevelPlan?.pageNumber]);
+  }, [project.id, activeLevel]);
+
+  // Dedicated paint effect: paints PDF or Image onto canvas reliably without wiping
+  const currentRenderTaskRef = useRef<any>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !currentPlanBuffer) return;
+
+    let isCancelled = false;
+
+    async function paintCanvas() {
+      try {
+        if (isPdfPlan) {
+          const pageNum = currentLevelPlan?.pageNumber || 1;
+          const dims = await getPdfPageDimensions(currentPlanBuffer!, pageNum, 1.2);
+          if (isCancelled) return;
+
+          // If React hasn't set the canvas dimensions to match viewport yet, update drawingSize first.
+          // This ensures canvas.width/height is updated by React in the DOM before we paint,
+          // so React will NOT touch canvas.width after painting and wipe the canvas!
+          if (drawingSize.width !== dims.width || drawingSize.height !== dims.height) {
+            setDrawingSize(dims);
+            return;
+          }
+
+          if (!canvasRef.current || isCancelled) return;
+          const curCanvas = canvasRef.current;
+
+          // Cancel any running render task on this canvas before starting a new one
+          if (currentRenderTaskRef.current) {
+            try {
+              currentRenderTaskRef.current.cancel();
+            } catch (_) {}
+            currentRenderTaskRef.current = null;
+          }
+
+          await renderPdfPageToCanvas(
+            currentPlanBuffer!,
+            pageNum,
+            curCanvas,
+            1.2,
+            (task) => {
+              currentRenderTaskRef.current = task;
+            }
+          );
+
+          currentRenderTaskRef.current = null;
+        } else {
+          // Raster image
+          const blob = new Blob([currentPlanBuffer!]);
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            if (isCancelled || !canvasRef.current) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            if (drawingSize.width !== img.naturalWidth || drawingSize.height !== img.naturalHeight) {
+              setDrawingSize({ width: img.naturalWidth, height: img.naturalHeight });
+              URL.revokeObjectURL(url);
+              return;
+            }
+            const curCanvas = canvasRef.current;
+            if (curCanvas.width !== img.naturalWidth) curCanvas.width = img.naturalWidth;
+            if (curCanvas.height !== img.naturalHeight) curCanvas.height = img.naturalHeight;
+            const ctx = curCanvas.getContext('2d');
+            ctx?.drawImage(img, 0, 0);
+            URL.revokeObjectURL(url);
+          };
+          img.src = url;
+        }
+      } catch (err: any) {
+        if (err?.name === 'RenderingCancelledException') {
+          return;
+        }
+        console.error('Error painting floor plan to canvas:', err);
+      }
+    }
+
+    paintCanvas();
+
+    return () => {
+      isCancelled = true;
+      if (currentRenderTaskRef.current) {
+        try {
+          currentRenderTaskRef.current.cancel();
+        } catch (_) {}
+        currentRenderTaskRef.current = null;
+      }
+    };
+  }, [
+    currentPlanBuffer,
+    isPdfPlan,
+    currentLevelPlan?.pageNumber,
+    drawingSize.width,
+    drawingSize.height,
+  ]);
 
   // Keyboard shortcuts (Escape, Shift, V, C, N, T)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setIsShiftPressed(true);
       if (e.key === 'Escape') {
-        setTraceStartNode(null);
-        setCalibPoint1(null);
-        setCalibPoint2(null);
-        setActiveTool('select');
+        if (traceWaypointsRef.current.length > 0) {
+          setTraceWaypoints((prev) => prev.slice(0, -1));
+        } else {
+          setTraceStartNode(null);
+          setTraceWaypoints([]);
+          setCalibPoint1(null);
+          setCalibPoint2(null);
+          setActiveTool('select');
+        }
+      }
+      if (e.key === 'Backspace' && traceStartNodeRef.current && traceWaypointsRef.current.length > 0) {
+        e.preventDefault();
+        setTraceWaypoints((prev) => prev.slice(0, -1));
       }
       if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
         return;
@@ -265,29 +399,23 @@ export function FloorPlanViewer({
       setIsPdfPlan(isPdf);
 
       let dims = { width: 2400, height: 1800 };
-      if (canvasRef.current) {
-        if (isPdf) {
-          dims = await renderPdfPageToCanvas(buffer, 1, canvasRef.current, 1.2);
-        } else {
-          const blob = new Blob([buffer], { type: mimeType });
-          const url = URL.createObjectURL(blob);
-          const img = new Image();
-          await new Promise<void>((resolve) => {
-            img.onload = () => {
-              if (canvasRef.current) {
-                canvasRef.current.width = img.naturalWidth;
-                canvasRef.current.height = img.naturalHeight;
-                canvasRef.current.getContext('2d')?.drawImage(img, 0, 0);
-                dims = { width: img.naturalWidth, height: img.naturalHeight };
-                URL.revokeObjectURL(url);
-              }
-              resolve();
-            };
-            img.src = url;
-          });
-        }
-        setDrawingSize(dims);
+      if (isPdf) {
+        dims = await getPdfPageDimensions(buffer, 1, 1.2);
+      } else {
+        const blob = new Blob([buffer], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        await new Promise<void>((resolve) => {
+          img.onload = () => {
+            dims = { width: img.naturalWidth, height: img.naturalHeight };
+            URL.revokeObjectURL(url);
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = url;
+        });
       }
+      setDrawingSize(dims);
 
       // Update project metadata
       const updatedPlans: Record<string, LevelPlanMetadata> = {
@@ -320,6 +448,21 @@ export function FloorPlanViewer({
     }
   };
 
+  // Zoom centered at an arbitrary screen anchor (e.g. mouse cursor or viewport center)
+  const zoomAtPoint = useCallback((screenX: number, screenY: number, factor: number) => {
+    const currentZoom = zoomRef.current;
+    const currentPan = panRef.current;
+    const newZoom = Math.min(Math.max(currentZoom * factor, 0.15), 5.0);
+    if (newZoom === currentZoom) return;
+
+    const nextPan = calculateZoomPan({ x: screenX, y: screenY }, currentPan, currentZoom, newZoom);
+
+    zoomRef.current = newZoom;
+    panRef.current = nextPan;
+    setZoom(newZoom);
+    setPan(nextPan);
+  }, []);
+
   // Native non-passive wheel zoom centered on cursor to prevent window / page scrolling
   useEffect(() => {
     const container = containerRef.current;
@@ -333,22 +476,23 @@ export function FloorPlanViewer({
       const mouseX = e.clientX - rect.left;
       const mouseY = e.clientY - rect.top;
 
-      const zoomFactor = e.deltaY < 0 ? 1.15 : 0.87;
-      setZoom((prevZoom) => {
-        const newZoom = Math.min(Math.max(prevZoom * zoomFactor, 0.15), 5.0);
-        setPan((prevPan) => ({
-          x: mouseX - (mouseX - prevPan.x) * (newZoom / prevZoom),
-          y: mouseY - (mouseY - prevPan.y) * (newZoom / prevZoom),
-        }));
-        return newZoom;
-      });
+      let factor: number;
+      if (e.ctrlKey) {
+        // Trackpad pinch-to-zoom
+        factor = Math.exp(-e.deltaY * 0.01);
+      } else {
+        // Standard mouse wheel
+        factor = e.deltaY < 0 ? 1.15 : 0.87;
+      }
+
+      zoomAtPoint(mouseX, mouseY, factor);
     };
 
     container.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       container.removeEventListener('wheel', onWheel);
     };
-  }, []);
+  }, [zoomAtPoint]);
 
   // Page Rotation (+90 degrees clockwise)
   const handleRotate = useCallback(() => {
@@ -372,25 +516,37 @@ export function FloorPlanViewer({
     // Calculate center offset so drawing center stays stationary on screen
     const cCurr = calculateRotatedCenter(drawingSize.width, drawingSize.height, rotation);
     const cNext = calculateRotatedCenter(drawingSize.width, drawingSize.height, nextRotation);
-    setPan((prevPan) => ({
-      x: prevPan.x - (cNext.x - cCurr.x) * zoom,
-      y: prevPan.y - (cNext.y - cCurr.y) * zoom,
-    }));
+    const nextPan = {
+      x: panRef.current.x - (cNext.x - cCurr.x) * zoomRef.current,
+      y: panRef.current.y - (cNext.y - cCurr.y) * zoomRef.current,
+    };
+    panRef.current = nextPan;
+    setPan(nextPan);
 
     onUpdateProject({
       ...project,
       floor_plans: updatedPlans,
     });
-  }, [rotation, project, activeLevel, currentLevelPlan, drawingSize, zoom, onUpdateProject]);
+  }, [rotation, project, activeLevel, currentLevelPlan, drawingSize, onUpdateProject]);
 
   useEffect(() => {
     handleRotateRef.current = handleRotate;
   }, [handleRotate]);
 
   // Zoom controls
-  const handleZoomIn = () => setZoom((z) => Math.min(z * 1.25, 5.0));
-  const handleZoomOut = () => setZoom((z) => Math.max(z * 0.8, 0.15));
-  const handleZoomFit = () => {
+  const handleZoomIn = useCallback(() => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    zoomAtPoint(rect.width / 2, rect.height / 2, 1.25);
+  }, [zoomAtPoint]);
+
+  const handleZoomOut = useCallback(() => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    zoomAtPoint(rect.width / 2, rect.height / 2, 0.8);
+  }, [zoomAtPoint]);
+
+  const handleZoomFit = useCallback(() => {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     const isSideways = rotation === 90 || rotation === 270;
@@ -399,13 +555,16 @@ export function FloorPlanViewer({
     const scaleX = (rect.width - 40) / effectiveW;
     const scaleY = (rect.height - 40) / effectiveH;
     const fitZoom = Math.min(Math.max(Math.min(scaleX, scaleY), 0.15), 2.0);
-    setZoom(fitZoom);
     const c = calculateRotatedCenter(drawingSize.width, drawingSize.height, rotation);
-    setPan({
+    const nextPan = {
       x: rect.width / 2 - c.x * fitZoom,
       y: rect.height / 2 - c.y * fitZoom,
-    });
-  };
+    };
+    zoomRef.current = fitZoom;
+    panRef.current = nextPan;
+    setZoom(fitZoom);
+    setPan(nextPan);
+  }, [rotation, drawingSize]);
 
   // Extract all nodes available in project
   const { availableOptions, alreadyPlacedNodes, unplacedNodes } = useMemo(() => {
@@ -460,7 +619,7 @@ export function FloorPlanViewer({
     // Middle click or Alt/Space held or select tool background click -> Pan
     if (e.button === 1 || (e.button === 0 && activeTool === 'select' && !draggingNodeId)) {
       setIsPanning(true);
-      panStartRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+      panStartRef.current = { x: e.clientX - panRef.current.x, y: e.clientY - panRef.current.y };
       return;
     }
 
@@ -483,15 +642,45 @@ export function FloorPlanViewer({
       setIsPlacementModalOpen(true);
       return;
     }
+
+    // Trace branch tool click on canvas (add bend waypoint or complete to snapped node)
+    if (e.button === 0 && activeTool === 'trace_branch') {
+      if (!traceStartNode) {
+        if (snappedNodeUnderMouse) {
+          setTraceStartNode(snappedNodeUnderMouse);
+          setTraceWaypoints([]);
+        }
+        return;
+      }
+
+      // If user clicked while snapped to a target node, complete the branch!
+      if (
+        snappedNodeUnderMouse &&
+        (snappedNodeUnderMouse !== traceStartNode || traceWaypoints.length > 0)
+      ) {
+        createTracedBranch(traceStartNode, snappedNodeUnderMouse, traceWaypoints);
+        setTraceStartNode(null);
+        setTraceWaypoints([]);
+        return;
+      }
+
+      // Otherwise, commit an intermediate bend waypoint!
+      if (traceEndPoint) {
+        setTraceWaypoints((prev) => [...prev, traceEndPoint]);
+      }
+      return;
+    }
   };
 
   // Handle Mouse Move
   const handleMouseMove = (e: React.MouseEvent) => {
     if (isPanning) {
-      setPan({
+      const nextPan = {
         x: e.clientX - panStartRef.current.x,
         y: e.clientY - panStartRef.current.y,
-      });
+      };
+      panRef.current = nextPan;
+      setPan(nextPan);
       return;
     }
 
@@ -521,7 +710,8 @@ export function FloorPlanViewer({
             const pFrom = updatedPositions[b.node_from];
             const pTo = updatedPositions[b.node_to];
             if (pFrom && pTo && ppm > 0) {
-              const newLen = calculateBranchLength(pFrom, pTo, ppm);
+              const points = [pFrom, ...(b.waypoints || []), pTo];
+              const newLen = calculatePolylineLength(points, ppm);
               return { ...b, length_m: newLen };
             }
           }
@@ -547,18 +737,16 @@ export function FloorPlanViewer({
   const handleNodeClick = (nodeId: string, e: React.MouseEvent) => {
     e.stopPropagation();
 
-    // Check if user was dragging or clicking
-    const distMoved = Math.hypot(
-      e.clientX - nodeMouseDownPosRef.current.x,
-      e.clientY - nodeMouseDownPosRef.current.y
-    );
-    if (distMoved >= 6) {
-      // Drag action completed, do not open edit modal
-      return;
-    }
-
-    // In Select tool: select node and open edit modal
+    // In Select tool: check drag threshold then select node and open edit modal
     if (activeTool === 'select') {
+      const distMoved = Math.hypot(
+        e.clientX - nodeMouseDownPosRef.current.x,
+        e.clientY - nodeMouseDownPosRef.current.y
+      );
+      if (distMoved >= 6) {
+        // Drag action completed, do not open edit modal
+        return;
+      }
       setSelectedNodeId(nodeId);
       setSelectedBranchId(null);
       setEditingNodeId(nodeId);
@@ -568,18 +756,20 @@ export function FloorPlanViewer({
     // In Trace Branch tool:
     if (activeTool === 'trace_branch') {
       if (!traceStartNode) {
-        // Start branch from this node
+        // Start branch from this node immediately!
         setTraceStartNode(nodeId);
-      } else if (traceStartNode !== nodeId) {
-        // Complete branch between start node and this node!
-        createTracedBranch(traceStartNode, nodeId);
+        setTraceWaypoints([]);
+      } else if (traceStartNode !== nodeId || traceWaypoints.length > 0) {
+        // Complete branch between start node and target node!
+        createTracedBranch(traceStartNode, nodeId, traceWaypoints);
         setTraceStartNode(null);
+        setTraceWaypoints([]);
       }
     }
   };
 
-  // Create a traced branch between two nodes
-  const createTracedBranch = (nodeA: string, nodeB: string) => {
+  // Create a traced branch between two nodes with optional intermediate polyline waypoints
+  const createTracedBranch = (nodeA: string, nodeB: string, waypoints: Point[] = []) => {
     const posA = project.node_positions?.[nodeA];
     const posB = project.node_positions?.[nodeB];
     if (!posA || !posB) return;
@@ -587,9 +777,10 @@ export function FloorPlanViewer({
     // Propose default branch ID formatted as BR_<Level>_<Serial> (e.g. BR_L0_33)
     const nextBranchId = getNextBranchId(project.branches, activeLevel);
 
-    // Calculate length in meters
+    // Calculate length in meters across all polyline segments
     const ppm = currentLevelPlan?.pixelsPerMeter || 0;
-    const lenM = ppm > 0 ? calculateBranchLength(posA, posB, ppm) : 5.0;
+    const points = [posA, ...waypoints, posB];
+    const lenM = ppm > 0 ? calculatePolylineLength(points, ppm) : 5.0;
 
     const newBranch: Branch = {
       branch_id: nextBranchId,
@@ -600,6 +791,7 @@ export function FloorPlanViewer({
       length_m: Math.max(lenM, 0.5),
       tray_height_mm: project.parameters.default_tray_height_mm || 60,
       is_manual_length: false,
+      waypoints: waypoints.length > 0 ? waypoints : undefined,
     };
 
     onUpdateProject({
@@ -633,9 +825,10 @@ export function FloorPlanViewer({
       const p1 = positions[b.node_from];
       const p2 = positions[b.node_to];
       if (p1 && p2) {
+        const points = [p1, ...(b.waypoints || []), p2];
         return {
           ...b,
-          length_m: calculateBranchLength(p1, p2, ppm),
+          length_m: calculatePolylineLength(points, ppm),
         };
       }
       return b;
@@ -840,9 +1033,9 @@ export function FloorPlanViewer({
 
   // Select page from PDF
   const handleSelectPdfPage = async (pageNumber: number) => {
-    if (!currentPlanBuffer || !canvasRef.current) return;
+    if (!currentPlanBuffer) return;
     try {
-      const dims = await renderPdfPageToCanvas(currentPlanBuffer, pageNumber, canvasRef.current, 1.2);
+      const dims = await getPdfPageDimensions(currentPlanBuffer, pageNumber, 1.2);
       setDrawingSize(dims);
 
       const updatedPlans = {
@@ -887,25 +1080,34 @@ export function FloorPlanViewer({
     const startPos = project.node_positions[traceStartNode];
     if (!startPos) return null;
 
-    if (snappedNodeUnderMouse && project.node_positions[snappedNodeUnderMouse]) {
+    // Anchor point for orthogonal snap is the previous committed waypoint, or the start node
+    const anchorPoint =
+      traceWaypoints.length > 0 ? traceWaypoints[traceWaypoints.length - 1] : startPos;
+
+    if (
+      snappedNodeUnderMouse &&
+      project.node_positions[snappedNodeUnderMouse] &&
+      (snappedNodeUnderMouse !== traceStartNode || traceWaypoints.length > 0)
+    ) {
       return project.node_positions[snappedNodeUnderMouse];
     }
 
     if (isShiftPressed) {
-      return applyOrthogonalSnap(startPos, mousePos);
+      return applyOrthogonalSnap(anchorPoint, mousePos);
     }
 
     return mousePos;
-  }, [traceStartNode, project.node_positions, snappedNodeUnderMouse, isShiftPressed, mousePos]);
+  }, [traceStartNode, traceWaypoints, project.node_positions, snappedNodeUnderMouse, isShiftPressed, mousePos]);
 
-  // Live real-time length tooltip during branch tracing
+  // Live real-time cumulative length tooltip during branch tracing
   const traceLengthM = useMemo(() => {
     if (!traceStartNode || !traceEndPoint || !project.node_positions) return 0;
     const startPos = project.node_positions[traceStartNode];
     if (!startPos) return 0;
     const ppm = currentLevelPlan?.pixelsPerMeter || 0;
-    return calculateBranchLength(startPos, traceEndPoint, ppm);
-  }, [traceStartNode, traceEndPoint, project.node_positions, currentLevelPlan?.pixelsPerMeter]);
+    const points = [startPos, ...traceWaypoints, traceEndPoint];
+    return calculatePolylineLength(points, ppm);
+  }, [traceStartNode, traceWaypoints, traceEndPoint, project.node_positions, currentLevelPlan?.pixelsPerMeter]);
 
   return (
     <div className="flex flex-col h-full bg-slate-100 border border-slate-200 rounded-lg overflow-hidden shadow-xs">
@@ -1004,7 +1206,7 @@ export function FloorPlanViewer({
             </defs>
 
             {/* Traced Cable Tray Branches */}
-            {activeLevelBranches.map((branch) => {
+            {activeLevelBranches.map((branch, branchIdx) => {
               const posA = project.node_positions?.[branch.node_from];
               const posB = project.node_positions?.[branch.node_to];
               if (!posA || !posB) return null;
@@ -1012,28 +1214,41 @@ export function FloorPlanViewer({
               const isSelected = selectedBranchId === branch.branch_id;
               const isVertical = branch.branch_type === 'vertical';
               const badgeW = Math.max(56, branch.branch_id.length * 7.5 + 16);
-              const badgeLayout = calculateBranchBadgeLayout(posA, posB, badgeW, rotation, 38);
+              const badgeLayout = calculateBranchBadgeLayout(
+                posA,
+                posB,
+                badgeW,
+                rotation,
+                isVertical ? 48 : 38,
+                isVertical,
+                branch.waypoints
+              );
               const { badgeX, badgeY, isShortBranch, leader } = badgeLayout;
+
+              const branchPoints = branch.waypoints && branch.waypoints.length > 0
+                ? [posA, ...branch.waypoints, posB]
+                : [posA, posB];
+              const pointsStr = branchPoints.map((p) => `${p.x},${p.y}`).join(' ');
 
               const strokeColor = isSelected
                 ? '#3b82f6'
                 : isVertical
-                ? '#10b981'
-                : '#0284c7';
+                ? '#ec4899'
+                : '#2563eb';
               const badgeStroke = isSelected
                 ? '#60a5fa'
                 : isVertical
-                ? '#10b981'
-                : '#334155';
+                ? '#f472b6'
+                : '#3b82f6';
               const leaderColor = isSelected
                 ? '#60a5fa'
                 : isVertical
-                ? '#10b981'
-                : '#64748b';
+                ? '#ec4899'
+                : '#60a5fa';
 
               return (
                 <g
-                  key={branch.branch_id}
+                  key={`${branch.branch_id}-${branch.node_from}-${branch.node_to}-${branchIdx}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedBranchId(branch.branch_id);
@@ -1043,27 +1258,40 @@ export function FloorPlanViewer({
                 >
                   <title>{`${branch.branch_id}: ${branch.length_m.toFixed(1)}m (${branch.node_from} → ${branch.node_to})`}</title>
                   {/* Invisible wide hit target */}
-                  <line
-                    x1={posA.x}
-                    y1={posA.y}
-                    x2={posB.x}
-                    y2={posB.y}
+                  <polyline
+                    points={pointsStr}
+                    fill="none"
                     stroke="transparent"
                     strokeWidth={22}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
 
-                  {/* Tray Run Line */}
-                  <line
-                    x1={posA.x}
-                    y1={posA.y}
-                    x2={posB.x}
-                    y2={posB.y}
+                  {/* Tray Run Polyline */}
+                  <polyline
+                    points={pointsStr}
+                    fill="none"
                     stroke={strokeColor}
                     strokeWidth={isSelected ? 6 : 4}
                     strokeDasharray={isVertical ? '6,4' : undefined}
                     strokeLinecap="round"
+                    strokeLinejoin="round"
                     filter="url(#branchShadow)"
                   />
+
+                  {/* Bend corner markers for intermediate waypoints */}
+                  {branch.waypoints?.map((w, wIdx) => (
+                    <circle
+                      key={wIdx}
+                      cx={w.x}
+                      cy={w.y}
+                      r={3}
+                      fill={strokeColor}
+                      stroke="#ffffff"
+                      strokeWidth={1}
+                      className="pointer-events-none"
+                    />
+                  ))}
 
                   {/* Leader line and arrowhead if branch is short */}
                   {isShortBranch && leader && (
@@ -1098,7 +1326,7 @@ export function FloorPlanViewer({
                       width={badgeW}
                       height={32}
                       rx={4}
-                      fill={isSelected ? '#1e3a8a' : '#0f172a'}
+                      fill={isSelected ? '#1e3a8a' : isVertical ? '#4a044e' : '#0f172a'}
                       fillOpacity={0.92}
                       stroke={badgeStroke}
                       strokeWidth={isSelected ? 1.5 : 1}
@@ -1108,7 +1336,7 @@ export function FloorPlanViewer({
                       y1={0}
                       x2={badgeW / 2 - 5}
                       y2={0}
-                      stroke={isSelected ? '#3b82f6' : '#334155'}
+                      stroke={isSelected ? '#3b82f6' : isVertical ? '#ec4899' : '#1e3a8a'}
                       strokeWidth={0.75}
                       strokeDasharray="2,2"
                     />
@@ -1117,7 +1345,7 @@ export function FloorPlanViewer({
                       x={0}
                       y={-4}
                       textAnchor="middle"
-                      fill={isSelected ? '#bfdbfe' : isVertical ? '#6ee7b7' : '#94a3b8'}
+                      fill={isSelected ? '#bfdbfe' : isVertical ? '#f472b6' : '#93c5fd'}
                       fontSize={9.5}
                       fontWeight="bold"
                       fontFamily="monospace"
@@ -1134,7 +1362,7 @@ export function FloorPlanViewer({
                       fontWeight="600"
                       fontFamily="monospace"
                     >
-                      {branch.length_m.toFixed(1)}m
+                      {branch.length_m.toFixed(1)}m{isVertical ? ' ↕' : ''}
                     </text>
                   </g>
                 </g>
@@ -1144,38 +1372,80 @@ export function FloorPlanViewer({
             {/* Rubber-band Line for Active Branch Tracing */}
             {traceStartNode && traceEndPoint && (
               <g className="pointer-events-none">
-                <line
-                  x1={project.node_positions?.[traceStartNode]?.x || 0}
-                  y1={project.node_positions?.[traceStartNode]?.y || 0}
-                  x2={traceEndPoint.x}
-                  y2={traceEndPoint.y}
-                  stroke="#10b981"
-                  strokeWidth={3}
-                  strokeDasharray="4,4"
-                  strokeLinecap="round"
-                />
-                {/* Floating length indicator */}
+                {/* 1. Committed polyline segments */}
+                {traceWaypoints.length > 0 && (
+                  <polyline
+                    points={[
+                      project.node_positions?.[traceStartNode],
+                      ...traceWaypoints,
+                    ]
+                      .filter(Boolean)
+                      .map((p) => `${p!.x},${p!.y}`)
+                      .join(' ')}
+                    fill="none"
+                    stroke="#2563eb"
+                    strokeWidth={4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+
+                {/* 2. Waypoint corner markers */}
+                {traceWaypoints.map((w, idx) => (
+                  <circle
+                    key={idx}
+                    cx={w.x}
+                    cy={w.y}
+                    r={3.5}
+                    fill="#3b82f6"
+                    stroke="#ffffff"
+                    strokeWidth={1.5}
+                  />
+                ))}
+
+                {/* 3. Active rubber-band segment from last committed point to current cursor */}
+                {(() => {
+                  const lastPt =
+                    traceWaypoints.length > 0
+                      ? traceWaypoints[traceWaypoints.length - 1]
+                      : project.node_positions?.[traceStartNode];
+                  if (!lastPt) return null;
+                  return (
+                    <line
+                      x1={lastPt.x}
+                      y1={lastPt.y}
+                      x2={traceEndPoint.x}
+                      y2={traceEndPoint.y}
+                      stroke="#3b82f6"
+                      strokeWidth={3}
+                      strokeDasharray="4,4"
+                      strokeLinecap="round"
+                    />
+                  );
+                })()}
+
+                {/* 4. Floating cumulative length indicator */}
                 <g transform={`translate(${traceEndPoint.x + 15}, ${traceEndPoint.y - 15}) rotate(${-rotation})`}>
                   <rect
                     x={0}
                     y={-16}
-                    width={70}
+                    width={traceWaypoints.length > 0 ? 100 : 72}
                     height={22}
                     rx={4}
                     fill="#0f172a"
-                    stroke="#10b981"
+                    stroke="#3b82f6"
                     strokeWidth={1.5}
                   />
                   <text
-                    x={35}
+                    x={traceWaypoints.length > 0 ? 50 : 36}
                     y={-2}
                     textAnchor="middle"
-                    fill="#34d399"
+                    fill="#93c5fd"
                     fontSize={11}
                     fontWeight="bold"
                     fontFamily="monospace"
                   >
-                    {traceLengthM.toFixed(1)}m
+                    {traceLengthM.toFixed(1)}m{traceWaypoints.length > 0 ? ` (${traceWaypoints.length + 1} seg)` : ''}
                   </text>
                 </g>
               </g>
@@ -1225,22 +1495,25 @@ export function FloorPlanViewer({
                     setEditingNodeId(nodeId);
                   }}
                   onMouseDown={(e) => {
+                    e.stopPropagation();
+                    nodeMouseDownPosRef.current = { x: e.clientX, y: e.clientY };
                     if (activeTool === 'select' && e.button === 0) {
-                      e.stopPropagation();
-                      nodeMouseDownPosRef.current = { x: e.clientX, y: e.clientY };
                       setDraggingNodeId(nodeId);
                     }
                   }}
                   className="cursor-pointer"
                 >
+                  {/* Invisible wide hit target for easy clicking/dragging */}
+                  <circle r={14} fill="transparent" />
+
                   {/* Snap Ring in Branch Tracing mode */}
                   {(isSnapped || isTraceOrigin) && (
                     <circle
-                      r={18}
+                      r={12}
                       fill="none"
-                      stroke={isTraceOrigin ? '#10b981' : '#3b82f6'}
-                      strokeWidth={2.5}
-                      strokeDasharray="3,3"
+                      stroke={isTraceOrigin ? '#3b82f6' : '#60a5fa'}
+                      strokeWidth={2}
+                      strokeDasharray="2,2"
                       className="animate-spin"
                     />
                   )}
@@ -1248,33 +1521,33 @@ export function FloorPlanViewer({
                   {/* Concentric circle if connected to a vertical riser */}
                   {hasRiser && (
                     <circle
-                      r={14}
+                      r={8.5}
                       fill="none"
-                      stroke="#10b981"
-                      strokeWidth={2}
+                      stroke="#ec4899"
+                      strokeWidth={1.5}
                     />
                   )}
 
                   {/* Main Node Body */}
                   <circle
-                    r={isSelected ? 10 : 8}
-                    fill={isSelected ? '#3b82f6' : hasRiser ? '#059669' : '#1e293b'}
+                    r={isSelected ? 7 : 5}
+                    fill={isSelected ? '#3b82f6' : hasRiser ? '#db2777' : '#1e293b'}
                     stroke="#ffffff"
-                    strokeWidth={2}
+                    strokeWidth={1.75}
                     filter="url(#nodeGlow)"
                   />
 
                   {/* Node Label Text */}
                   <text
                     x={0}
-                    y={-14}
+                    y={-10}
                     transform={rotation ? `rotate(${-rotation})` : undefined}
                     textAnchor="middle"
                     fill="#0f172a"
                     stroke="#ffffff"
                     strokeWidth={2.5}
                     paintOrder="stroke"
-                    fontSize={11}
+                    fontSize={10}
                     fontWeight="bold"
                     fontFamily="monospace"
                   >
@@ -1329,7 +1602,7 @@ export function FloorPlanViewer({
             <span>
               {!traceStartNode
                 ? 'Click start node to begin cable tray run'
-                : 'Click target node to complete branch (Hold Shift for 0° / 45° / 90° snap)'}
+                : 'Click plan to add bend waypoints • Click destination node to finish (Hold Shift for 0°/45°/90° snap • Esc/Backspace to undo)'}
             </span>
           )}
         </div>

@@ -483,11 +483,11 @@ export function NodesFittingsTab({
                     {/* Connected Branches with Sized Widths */}
                     <td className="py-3 px-4 align-top">
                       <div className="flex flex-wrap gap-1.5">
-                        {node.connected_branches.map(b => {
+                        {node.connected_branches.map((b, bIdx) => {
                           const isMax = b.width_mm === node.width_mm;
                           return (
                             <div
-                              key={b.branch_id}
+                              key={`${b.branch_id}-${b.node_from}-${b.node_to}-${bIdx}`}
                               className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] ${
                                 isMax
                                   ? 'bg-blue-50/80 border-blue-200 text-blue-900 font-medium'
@@ -605,14 +605,14 @@ export function NodesFittingsTab({
                         </div>
                       ) : (
                         <div className="space-y-1.5">
-                          {reducerList.map(reducer => {
+                          {reducerList.map((reducer, rIdx) => {
                             const redCfg = nodeConfig?.reducers?.[reducer.branch_id];
                             const isRedEnabled = redCfg?.enabled !== undefined ? redCfg.enabled : reducer.enabled;
                             const redType = redCfg?.reducer_type || reducer.reducer_type;
 
                             return (
                               <div
-                                key={reducer.branch_id}
+                                key={`${reducer.branch_id}-${rIdx}`}
                                 className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-1.5 rounded border text-[11px] ${
                                   isRedEnabled
                                     ? 'bg-amber-50/60 border-amber-200/80 text-amber-900'

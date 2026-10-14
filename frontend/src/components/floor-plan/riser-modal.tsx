@@ -95,7 +95,7 @@ export function RiserModal({
       <DialogContent className="max-w-md p-6">
         <DialogHeader>
           <DialogTitle className="text-lg font-semibold flex items-center gap-2">
-            <ArrowUpCircle className="w-5 h-5 text-emerald-600" />
+            <ArrowUpCircle className="w-5 h-5 text-purple-600" />
             Add Vertical Cable Tray Riser
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
@@ -181,8 +181,8 @@ export function RiserModal({
             </div>
           </div>
 
-          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 text-[11px] text-emerald-800 flex items-start gap-2">
-            <Layers className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+          <div className="bg-purple-50 border border-purple-200 rounded-lg p-2.5 text-[11px] text-purple-800 flex items-start gap-2">
+            <Layers className="w-4 h-4 shrink-0 text-purple-600 mt-0.5" />
             <div>
               A vertical riser branch (<span className="font-mono font-medium">{branchIdInput || defaultBranchId}</span>) will be added to the Branches table with length{' '}
               <span className="font-semibold">{heightInput}m</span>.
@@ -196,7 +196,7 @@ export function RiserModal({
             <Button
               type="submit"
               size="sm"
-              className="bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5"
+              className="bg-purple-600 hover:bg-purple-700 text-white flex items-center gap-1.5"
             >
               <ArrowUpCircle className="w-4 h-4" />
               Create Riser Branch

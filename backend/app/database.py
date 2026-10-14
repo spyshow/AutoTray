@@ -40,6 +40,8 @@ def init_and_migrate_db():
             cols_b = {r[1] for r in res_b}
             if cols_b and "is_manual_length" not in cols_b:
                 conn.execute(text("ALTER TABLE branches ADD COLUMN is_manual_length BOOLEAN DEFAULT 0 NOT NULL"))
+            if cols_b and "waypoints" not in cols_b:
+                conn.execute(text("ALTER TABLE branches ADD COLUMN waypoints JSON DEFAULT '[]'"))
             conn.commit()
         except Exception as ex:
             # If not SQLite or columns already exist, pass safely

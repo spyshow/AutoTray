@@ -199,6 +199,109 @@ export function calculateRotatedCenter(
   };
 }
 
+/**
+ * Calculates updated pan coordinates when zooming into an anchor point (e.g. mouse cursor or screen center)
+ * such that the intrinsic point directly under the anchor stays stationary on the screen.
+ * Mathematically invariant across all rotations (0°, 90°, 180°, 270°).
+ */
+export function calculateZoomPan(
+  anchorScreen: Point,
+  currentPan: Point,
+  currentZoom: number,
+  newZoom: number
+): Point {
+  if (currentZoom <= 0) return currentPan;
+  const ratio = newZoom / currentZoom;
+  return {
+    x: anchorScreen.x - (anchorScreen.x - currentPan.x) * ratio,
+    y: anchorScreen.y - (anchorScreen.y - currentPan.y) * ratio,
+  };
+}
+
+/**
+ * Calculates total length of a polyline in meters given an array of points and pixels-per-meter scale.
+ */
+export function calculatePolylineLength(points: Point[], pixelsPerMeter: number): number {
+  if (!pixelsPerMeter || pixelsPerMeter <= 0 || points.length < 2) return 0;
+  let totalPx = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    totalPx += calculateDistance(points[i], points[i + 1]);
+  }
+  return Math.round((totalPx / pixelsPerMeter) * 100) / 100;
+}
+
+/**
+ * Calculates the midpoint along the cumulative length of a polyline and the tangent vector of the containing segment.
+ */
+export function getPolylineMidpoint(points: Point[]): {
+  point: Point;
+  dx: number;
+  dy: number;
+  segmentLen: number;
+  totalLen: number;
+} {
+  if (points.length === 0) {
+    return { point: { x: 0, y: 0 }, dx: 1, dy: 0, segmentLen: 0, totalLen: 0 };
+  }
+  if (points.length === 1) {
+    return { point: points[0], dx: 1, dy: 0, segmentLen: 0, totalLen: 0 };
+  }
+  if (points.length === 2) {
+    const dx = points[1].x - points[0].x;
+    const dy = points[1].y - points[0].y;
+    const d = Math.hypot(dx, dy);
+    return {
+      point: { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 },
+      dx,
+      dy,
+      segmentLen: d,
+      totalLen: d,
+    };
+  }
+
+  // Calculate segment lengths and total length
+  const segLengths: number[] = [];
+  let totalLen = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const d = calculateDistance(points[i], points[i + 1]);
+    segLengths.push(d);
+    totalLen += d;
+  }
+
+  const halfLen = totalLen / 2;
+  let accumulated = 0;
+  for (let i = 0; i < segLengths.length; i++) {
+    const d = segLengths[i];
+    if (accumulated + d >= halfLen || i === segLengths.length - 1) {
+      const remaining = halfLen - accumulated;
+      const t = d > 0 ? remaining / d : 0.5;
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      return {
+        point: {
+          x: p1.x + t * dx,
+          y: p1.y + t * dy,
+        },
+        dx,
+        dy,
+        segmentLen: d,
+        totalLen,
+      };
+    }
+    accumulated += d;
+  }
+
+  return {
+    point: points[Math.floor(points.length / 2)],
+    dx: 1,
+    dy: 0,
+    segmentLen: 0,
+    totalLen,
+  };
+}
+
 export interface BranchBadgeLayout {
   isShortBranch: boolean;
   badgeX: number;
@@ -215,23 +318,26 @@ export interface BranchBadgeLayout {
 /**
  * Calculates badge placement and optional leader line/arrowhead when branch length
  * is too short to display the badge directly over the tray run.
+ * Supports multi-segment polylines with bends/waypoints.
  */
 export function calculateBranchBadgeLayout(
   posA: Point,
   posB: Point,
   badgeW: number,
   rotation: number = 0,
-  offsetDistance: number = 38
+  offsetDistance: number = 38,
+  isVertical: boolean = false,
+  waypoints?: Point[]
 ): BranchBadgeLayout {
-  const midX = (posA.x + posB.x) / 2;
-  const midY = (posA.y + posB.y) / 2;
-  const dx = posB.x - posA.x;
-  const dy = posB.y - posA.y;
-  const branchLen = Math.hypot(dx, dy);
+  const allPoints = waypoints && waypoints.length > 0 ? [posA, ...waypoints, posB] : [posA, posB];
+  const { point: midPt, dx, dy, totalLen } = getPolylineMidpoint(allPoints);
+  const midX = midPt.x;
+  const midY = midPt.y;
+  const branchLen = totalLen;
 
   // Clearance threshold: badge width + 28px safety margin
   const clearanceThreshold = badgeW + 28;
-  const isShortBranch = branchLen < clearanceThreshold;
+  const isShortBranch = isVertical || branchLen < clearanceThreshold;
 
   if (!isShortBranch) {
     return {
@@ -241,19 +347,69 @@ export function calculateBranchBadgeLayout(
     };
   }
 
-  // Calculate unit tangent and normal vectors
-  const len = branchLen > 0.001 ? branchLen : 1;
+  // Calculate viewer "screen up" and "screen right" vectors in drawing coordinate space
+  const rad = (rotation * Math.PI) / 180;
+  const screenUp = { x: -Math.sin(rad), y: -Math.cos(rad) };
+  const screenRight = { x: Math.cos(rad), y: -Math.sin(rad) };
+
+  // Special handling for vertical risers or zero-length branches (coincident nodes)
+  if (branchLen < 1 || isVertical) {
+    // Offset toward screen top-right so badge never covers the node or label
+    const dirX = screenRight.x * 0.85 + screenUp.x * 0.55;
+    const dirY = screenRight.y * 0.85 + screenUp.y * 0.55;
+    const dirLen = Math.hypot(dirX, dirY) || 1;
+    const chosenN = { x: dirX / dirLen, y: dirY / dirLen };
+
+    const offset = Math.max(offsetDistance, 48);
+    const badgeX = midX + chosenN.x * offset;
+    const badgeY = midY + chosenN.y * offset;
+
+    // Arrowhead points toward node perimeter (stopping 8px from node center)
+    const tipDist = 8;
+    const arrowTip = {
+      x: midX + chosenN.x * tipDist,
+      y: midY + chosenN.y * tipDist,
+    };
+
+    const arrowLen = 7;
+    const arrowHalfWidth = 3.5;
+    const baseX = arrowTip.x + chosenN.x * arrowLen;
+    const baseY = arrowTip.y + chosenN.y * arrowLen;
+
+    const px = -chosenN.y * arrowHalfWidth;
+    const py = chosenN.x * arrowHalfWidth;
+
+    const arrowWing1 = { x: baseX + px, y: baseY + py };
+    const arrowWing2 = { x: baseX - px, y: baseY - py };
+
+    const lineStart = {
+      x: badgeX - chosenN.x * 16,
+      y: badgeY - chosenN.y * 16,
+    };
+    const lineEnd = { x: baseX, y: baseY };
+
+    return {
+      isShortBranch: true,
+      badgeX,
+      badgeY,
+      leader: {
+        lineStart,
+        lineEnd,
+        arrowTip,
+        arrowWing1,
+        arrowWing2,
+      },
+    };
+  }
+
+  // Calculate unit tangent and normal vectors for horizontal short branches
+  const len = branchLen;
   const tx = dx / len;
   const ty = dy / len;
 
   // Two candidate normals perpendicular to the branch
   const n1 = { x: -ty, y: tx };
   const n2 = { x: ty, y: -tx };
-
-  // Calculate viewer "screen up" and "screen right" vectors in drawing coordinate space
-  const rad = (rotation * Math.PI) / 180;
-  const screenUp = { x: -Math.sin(rad), y: -Math.cos(rad) };
-  const screenRight = { x: Math.cos(rad), y: -Math.sin(rad) };
 
   // Select the normal that points more toward the top of the viewer screen
   const dot1 = n1.x * screenUp.x + n1.y * screenUp.y;

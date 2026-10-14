@@ -662,22 +662,28 @@ export default function AutoTrayRouterPage() {
 
           {/* TAB 2: Floor Plan & Visual Tracing */}
           <TabsContent value="floor_plan">
-            <FloorPlanViewer
-              project={{
-                id: activeProject?.id || 'PRJ_DEFAULT',
-                name: activeProject?.name || 'Current Project',
-                code: activeProject?.code || 'PRJ',
-                parameters,
-                branches,
-                cables,
-                node_fittings: nodeConfigs,
-                floor_plans: floorPlans,
-                node_positions: nodePositions,
-              }}
-              onUpdateProject={handleUpdateFromFloorPlan}
-              activeLevel={activePlanLevel}
-              onActiveLevelChange={setActivePlanLevel}
-            />
+            {activeProject ? (
+              <FloorPlanViewer
+                project={{
+                  id: activeProject.id,
+                  name: activeProject.name,
+                  code: activeProject.code,
+                  parameters,
+                  branches,
+                  cables,
+                  node_fittings: nodeConfigs,
+                  floor_plans: floorPlans,
+                  node_positions: nodePositions,
+                }}
+                onUpdateProject={handleUpdateFromFloorPlan}
+                activeLevel={activePlanLevel}
+                onActiveLevelChange={setActivePlanLevel}
+              />
+            ) : (
+              <div className="h-[650px] w-full bg-slate-900 rounded-lg flex items-center justify-center text-slate-400">
+                Loading Floor Plan Viewer...
+              </div>
+            )}
           </TabsContent>
 
           {/* TAB 3: Branches & Risers Table */}

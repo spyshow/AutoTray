@@ -120,9 +120,9 @@ export function LevelDrawer({
                 No cable tray runs traced on this level yet. Select &apos;Trace Tray&apos; tool to draw branches between nodes.
               </div>
             ) : (
-              levelBranches.map((br) => (
+              levelBranches.map((br, brIdx) => (
                 <div
-                  key={br.branch_id}
+                  key={`${br.branch_id}-${br.node_from}-${br.node_to}-${brIdx}`}
                   onClick={() => onSelectBranch(br.branch_id)}
                   className="p-2.5 rounded-lg border border-slate-200 hover:border-blue-400 bg-white hover:bg-blue-50/30 transition-colors flex items-center justify-between text-xs cursor-pointer group"
                 >
@@ -130,16 +130,16 @@ export function LevelDrawer({
                     <div className="flex items-center gap-2">
                       <span className="font-mono font-bold text-slate-800">{br.branch_id}</span>
                       {br.branch_type === 'vertical' ? (
-                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1 rounded font-medium">
+                        <span className="text-[10px] bg-purple-100 text-purple-800 border border-purple-200 px-1 rounded font-medium">
                           Riser
                         </span>
                       ) : br.is_manual_length ? (
-                        <span className="text-[10px] bg-amber-100 text-amber-800 px-1 rounded font-medium" title="Manual override in table">
+                        <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-200 px-1 rounded font-medium" title="Manual override in table">
                           Manual
                         </span>
                       ) : (
-                        <span className="text-[10px] bg-blue-100 text-blue-800 px-1 rounded font-medium" title="Measured from floor plan">
-                          Plan
+                        <span className="text-[10px] bg-blue-100 text-blue-800 border border-blue-200 px-1 rounded font-medium" title="Measured from floor plan">
+                          Horizontal
                         </span>
                       )}
                     </div>
@@ -218,7 +218,7 @@ export function LevelDrawer({
                           e.stopPropagation();
                           onOpenRiserModal(nodeId);
                         }}
-                        className="p-1 text-emerald-600 hover:bg-emerald-50 rounded"
+                        className="p-1 text-purple-600 hover:bg-purple-50 rounded"
                         title="Add Vertical Riser from this node"
                       >
                         <ArrowUpCircle className="w-4 h-4" />

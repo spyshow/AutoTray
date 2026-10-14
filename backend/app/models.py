@@ -124,6 +124,7 @@ class Branch(BaseModel):
     mounting_type: Optional[str] = Field(None, description="Support mounting style: ceiling_trapeze or wall_cantilever", validation_alias=AliasChoices("mounting_type", "mounting", "support_type"))
     weight_override_kg_m: Optional[float] = Field(None, description="Optional manual override for branch linear weight", validation_alias=AliasChoices("weight_override_kg_m", "weight_override"))
     is_manual_length: Optional[bool] = Field(False, description="Manual length override flag", validation_alias=AliasChoices("is_manual_length", "manual"))
+    waypoints: Optional[List[Dict[str, float]]] = Field(default_factory=list, description="Intermediate polyline routing waypoints", validation_alias=AliasChoices("waypoints", "bends", "path"))
 
     @field_validator("node_from", "node_to", mode="before")
     @classmethod

@@ -10,6 +10,9 @@ import {
   screenToIntrinsic,
   intrinsicToScreen,
   calculateBranchBadgeLayout,
+  calculateZoomPan,
+  calculatePolylineLength,
+  getPolylineMidpoint,
 } from '../lib/plan-math.ts';
 
 test('calculateDistance returns correct Euclidean distance', () => {
@@ -169,5 +172,101 @@ test('calculateBranchBadgeLayout places badge on line for long branches and offs
   assert.equal(vertLayout.badgeX, 50 + 38);
   assert.equal(vertLayout.leader.arrowTip.x, 50);
   assert.equal(vertLayout.leader.arrowTip.y, 20);
+
+  // 4. Vertical Riser / Zero-length branch (posA === posB)
+  const pRiserA = { x: 100, y: 100 };
+  const pRiserB = { x: 100, y: 100 };
+  const riserLayout = calculateBranchBadgeLayout(pRiserA, pRiserB, badgeW, 0, 48, true);
+  assert.equal(riserLayout.isShortBranch, true);
+  assert.ok(riserLayout.leader !== undefined, 'Riser badge must have leader line and arrowhead');
+  // Badge must be clearly offset away from node (midX, midY)
+  const distFromNode = Math.hypot(riserLayout.badgeX - 100, riserLayout.badgeY - 100);
+  assert.ok(distFromNode >= 45, `Expected offset >= 45px, got ${distFromNode}`);
+  // Badge must be top-right of node: badgeX > 100 and badgeY < 100
+  assert.ok(riserLayout.badgeX > 100, `Expected badgeX > 100, got ${riserLayout.badgeX}`);
+  assert.ok(riserLayout.badgeY < 100, `Expected badgeY < 100, got ${riserLayout.badgeY}`);
+  // Arrow tip must point towards the node perimeter
+  const tipDist = Math.hypot(riserLayout.leader.arrowTip.x - 100, riserLayout.leader.arrowTip.y - 100);
+  assert.ok(tipDist <= 12, `Expected arrow tip near node perimeter (<= 12px), got ${tipDist}`);
 });
+
+test('calculateZoomPan keeps anchor point stationary on screen across 0°, 90°, 180°, and 270° rotations', () => {
+  const currentPan = { x: 150, y: 220 };
+  const currentZoom = 1.2;
+  const newZoom = 2.4; // 2x zoom
+  const anchorScreen = { x: 450, y: 350 }; // cursor location on screen
+
+  const newPan = calculateZoomPan(anchorScreen, currentPan, currentZoom, newZoom);
+
+  for (const rotation of [0, 90, 180, 270]) {
+    // 1. Intrinsic point under cursor before zoom
+    const intrinsicBefore = screenToIntrinsic(anchorScreen, currentPan, currentZoom, rotation);
+
+    // 2. Where that same intrinsic point maps on screen after zoom with newPan
+    const screenAfter = intrinsicToScreen(intrinsicBefore, newPan, newZoom, rotation);
+
+    // 3. Anchor point must remain in the exact same screen position
+    assert.ok(
+      Math.abs(screenAfter.x - anchorScreen.x) < 0.0001,
+      `X drifted for rotation ${rotation}: expected ${anchorScreen.x}, got ${screenAfter.x}`
+    );
+    assert.ok(
+      Math.abs(screenAfter.y - anchorScreen.y) < 0.0001,
+      `Y drifted for rotation ${rotation}: expected ${anchorScreen.y}, got ${screenAfter.y}`
+    );
+  }
+});
+
+test('calculatePolylineLength accurately sums multiple segments across bends/corners', () => {
+  // Polyline: (0,0) -> (100,0) [100px] -> (100, 100) [100px] -> (300, 100) [200px] -> total 400px
+  const points = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+    { x: 300, y: 100 },
+  ];
+  const ppm = 50; // 50 px/m -> 400px = 8.00m
+
+  const lenM = calculatePolylineLength(points, ppm);
+  assert.equal(lenM, 8.0);
+
+  // Single point or empty points returns 0
+  assert.equal(calculatePolylineLength([{ x: 10, y: 10 }], ppm), 0);
+  assert.equal(calculatePolylineLength([], ppm), 0);
+});
+
+test('getPolylineMidpoint locates the point at 50% cumulative distance along multiple segments', () => {
+  // Segment 1: (0,0) to (100,0) [100px]
+  // Segment 2: (100,0) to (100, 300) [300px]
+  // Total length = 400px, 50% = 200px.
+  // 100px is on segment 1, next 100px is 100px along segment 2 -> (100, 100)
+  const points = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 300 },
+  ];
+
+  const mid = getPolylineMidpoint(points);
+  assert.equal(mid.point.x, 100);
+  assert.equal(mid.point.y, 100);
+  assert.equal(mid.totalLen, 400);
+});
+
+test('calculateBranchBadgeLayout positions badge along polyline path when waypoints are present', () => {
+  const badgeW = 56;
+  const posA = { x: 0, y: 0 };
+  const waypoints = [
+    { x: 150, y: 0 },
+    { x: 150, y: 150 },
+  ];
+  const posB = { x: 300, y: 150 };
+  // Total length = 150 + 150 + 150 = 450px > badgeW + 28 -> long branch
+  const layout = calculateBranchBadgeLayout(posA, posB, badgeW, 0, 38, false, waypoints);
+
+  assert.equal(layout.isShortBranch, false);
+  // Midpoint at 225px: 150px on seg 1, 75px down seg 2 -> (150, 75)
+  assert.equal(layout.badgeX, 150);
+  assert.equal(layout.badgeY, 75);
+});
+
 

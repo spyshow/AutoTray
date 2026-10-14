@@ -91,6 +91,11 @@ export interface CalculationParameters {
   default_mounting_type?: SupportMountingType;
 }
 
+export interface Point {
+  x: number;
+  y: number;
+}
+
 export interface Branch {
   branch_id: string;
   node_from: string;
@@ -102,6 +107,7 @@ export interface Branch {
   mounting_type?: SupportMountingType;
   weight_override_kg_m?: number;
   is_manual_length?: boolean;
+  waypoints?: Point[];
 }
 
 export interface Cable {
