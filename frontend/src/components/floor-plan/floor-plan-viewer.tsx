@@ -15,6 +15,7 @@ import {
   findNearestNode,
   screenToIntrinsic,
   calculateRotatedCenter,
+  calculateBranchBadgeLayout,
 } from '@/lib/plan-math';
 import {
   savePlanBlob,
@@ -1017,9 +1018,25 @@ export function FloorPlanViewer({
 
               const isSelected = selectedBranchId === branch.branch_id;
               const isVertical = branch.branch_type === 'vertical';
-              const midX = (posA.x + posB.x) / 2;
-              const midY = (posA.y + posB.y) / 2;
               const badgeW = Math.max(56, branch.branch_id.length * 7.5 + 16);
+              const badgeLayout = calculateBranchBadgeLayout(posA, posB, badgeW, rotation, 38);
+              const { badgeX, badgeY, isShortBranch, leader } = badgeLayout;
+
+              const strokeColor = isSelected
+                ? '#3b82f6'
+                : isVertical
+                ? '#10b981'
+                : '#0284c7';
+              const badgeStroke = isSelected
+                ? '#60a5fa'
+                : isVertical
+                ? '#10b981'
+                : '#334155';
+              const leaderColor = isSelected
+                ? '#60a5fa'
+                : isVertical
+                ? '#10b981'
+                : '#64748b';
 
               return (
                 <g
@@ -1048,21 +1065,40 @@ export function FloorPlanViewer({
                     y1={posA.y}
                     x2={posB.x}
                     y2={posB.y}
-                    stroke={
-                      isSelected
-                        ? '#3b82f6'
-                        : isVertical
-                        ? '#10b981'
-                        : '#0284c7'
-                    }
+                    stroke={strokeColor}
                     strokeWidth={isSelected ? 6 : 4}
                     strokeDasharray={isVertical ? '6,4' : undefined}
                     strokeLinecap="round"
                     filter="url(#branchShadow)"
                   />
 
+                  {/* Leader line and arrowhead if branch is short */}
+                  {isShortBranch && leader && (
+                    <g className="pointer-events-none">
+                      <line
+                        x1={leader.lineStart.x}
+                        y1={leader.lineStart.y}
+                        x2={leader.lineEnd.x}
+                        y2={leader.lineEnd.y}
+                        stroke={leaderColor}
+                        strokeWidth={1.5}
+                        strokeDasharray="3,2"
+                      />
+                      <polygon
+                        points={`${leader.arrowTip.x},${leader.arrowTip.y} ${leader.arrowWing1.x},${leader.arrowWing1.y} ${leader.arrowWing2.x},${leader.arrowWing2.y}`}
+                        fill={leaderColor}
+                      />
+                      <circle
+                        cx={leader.arrowTip.x}
+                        cy={leader.arrowTip.y}
+                        r={2}
+                        fill={leaderColor}
+                      />
+                    </g>
+                  )}
+
                   {/* Branch Tag Badge: Name above length */}
-                  <g transform={`translate(${midX}, ${midY}) rotate(${-rotation})`}>
+                  <g transform={`translate(${badgeX}, ${badgeY}) rotate(${-rotation})`}>
                     <rect
                       x={-badgeW / 2}
                       y={-16}
@@ -1071,13 +1107,7 @@ export function FloorPlanViewer({
                       rx={4}
                       fill={isSelected ? '#1e3a8a' : '#0f172a'}
                       fillOpacity={0.92}
-                      stroke={
-                        isSelected
-                          ? '#60a5fa'
-                          : isVertical
-                          ? '#10b981'
-                          : '#334155'
-                      }
+                      stroke={badgeStroke}
                       strokeWidth={isSelected ? 1.5 : 1}
                     />
                     <line

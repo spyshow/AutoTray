@@ -199,3 +199,114 @@ export function calculateRotatedCenter(
   };
 }
 
+export interface BranchBadgeLayout {
+  isShortBranch: boolean;
+  badgeX: number;
+  badgeY: number;
+  leader?: {
+    lineStart: Point;
+    lineEnd: Point;
+    arrowTip: Point;
+    arrowWing1: Point;
+    arrowWing2: Point;
+  };
+}
+
+/**
+ * Calculates badge placement and optional leader line/arrowhead when branch length
+ * is too short to display the badge directly over the tray run.
+ */
+export function calculateBranchBadgeLayout(
+  posA: Point,
+  posB: Point,
+  badgeW: number,
+  rotation: number = 0,
+  offsetDistance: number = 38
+): BranchBadgeLayout {
+  const midX = (posA.x + posB.x) / 2;
+  const midY = (posA.y + posB.y) / 2;
+  const dx = posB.x - posA.x;
+  const dy = posB.y - posA.y;
+  const branchLen = Math.hypot(dx, dy);
+
+  // Clearance threshold: badge width + 28px safety margin
+  const clearanceThreshold = badgeW + 28;
+  const isShortBranch = branchLen < clearanceThreshold;
+
+  if (!isShortBranch) {
+    return {
+      isShortBranch: false,
+      badgeX: midX,
+      badgeY: midY,
+    };
+  }
+
+  // Calculate unit tangent and normal vectors
+  const len = branchLen > 0.001 ? branchLen : 1;
+  const tx = dx / len;
+  const ty = dy / len;
+
+  // Two candidate normals perpendicular to the branch
+  const n1 = { x: -ty, y: tx };
+  const n2 = { x: ty, y: -tx };
+
+  // Calculate viewer "screen up" and "screen right" vectors in drawing coordinate space
+  const rad = (rotation * Math.PI) / 180;
+  const screenUp = { x: -Math.sin(rad), y: -Math.cos(rad) };
+  const screenRight = { x: Math.cos(rad), y: -Math.sin(rad) };
+
+  // Select the normal that points more toward the top of the viewer screen
+  const dot1 = n1.x * screenUp.x + n1.y * screenUp.y;
+  const dot2 = n2.x * screenUp.x + n2.y * screenUp.y;
+
+  let chosenN: Point;
+  if (Math.abs(dot1 - dot2) > 0.001) {
+    chosenN = dot1 > dot2 ? n1 : n2;
+  } else {
+    // Tie-breaker: pick the one pointing toward screen right
+    const dotR1 = n1.x * screenRight.x + n1.y * screenRight.y;
+    chosenN = dotR1 >= 0 ? n1 : n2;
+  }
+
+  const badgeX = midX + chosenN.x * offsetDistance;
+  const badgeY = midY + chosenN.y * offsetDistance;
+
+  // Leader line & arrow geometry
+  const lx = -chosenN.x;
+  const ly = -chosenN.y;
+
+  // Arrowhead pointing at (midX, midY)
+  const arrowLen = 7;
+  const arrowHalfWidth = 3.5;
+  const baseX = midX - lx * arrowLen;
+  const baseY = midY - ly * arrowLen;
+
+  // Perpendicular to leader vector
+  const px = -ly * arrowHalfWidth;
+  const py = lx * arrowHalfWidth;
+
+  const arrowTip = { x: midX, y: midY };
+  const arrowWing1 = { x: baseX + px, y: baseY + py };
+  const arrowWing2 = { x: baseX - px, y: baseY - py };
+
+  // Leader line connects badge boundary to arrowhead base
+  const lineStart = {
+    x: badgeX - chosenN.x * 16,
+    y: badgeY - chosenN.y * 16,
+  };
+  const lineEnd = { x: baseX, y: baseY };
+
+  return {
+    isShortBranch: true,
+    badgeX,
+    badgeY,
+    leader: {
+      lineStart,
+      lineEnd,
+      arrowTip,
+      arrowWing1,
+      arrowWing2,
+    },
+  };
+}
+

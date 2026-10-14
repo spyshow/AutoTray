@@ -9,6 +9,7 @@ import {
   findNearestNode,
   screenToIntrinsic,
   intrinsicToScreen,
+  calculateBranchBadgeLayout,
 } from '../lib/plan-math.ts';
 
 test('calculateDistance returns correct Euclidean distance', () => {
@@ -128,5 +129,45 @@ test('screenToIntrinsic and intrinsicToScreen invert accurately across 0°, 90°
       `Y mismatch for rotation ${rotation}: expected ${originalIntrinsic.y}, got ${recoveredIntrinsic.y}`
     );
   }
+});
+
+test('calculateBranchBadgeLayout places badge on line for long branches and offsets with arrow for short branches', () => {
+  const badgeW = 56;
+
+  // 1. Long branch (300px > 56 + 28 = 84px)
+  const pA = { x: 0, y: 0 };
+  const pB = { x: 300, y: 0 };
+  const longLayout = calculateBranchBadgeLayout(pA, pB, badgeW, 0);
+  assert.equal(longLayout.isShortBranch, false);
+  assert.equal(longLayout.badgeX, 150);
+  assert.equal(longLayout.badgeY, 0);
+  assert.equal(longLayout.leader, undefined);
+
+  // 2. Short horizontal branch (40px < 84px) at rotation = 0°
+  const pShortA = { x: 0, y: 0 };
+  const pShortB = { x: 40, y: 0 };
+  const shortLayout = calculateBranchBadgeLayout(pShortA, pShortB, badgeW, 0, 38);
+  assert.equal(shortLayout.isShortBranch, true);
+  assert.equal(shortLayout.badgeX, 20);
+  // Badge must be positioned ABOVE the horizontal line (y < 0)
+  assert.ok(shortLayout.badgeY < 0, `Expected badgeY < 0, got ${shortLayout.badgeY}`);
+  assert.equal(shortLayout.badgeY, -38);
+
+  // Arrow must point directly at midpoint (20, 0)
+  assert.ok(shortLayout.leader !== undefined);
+  assert.equal(shortLayout.leader.arrowTip.x, 20);
+  assert.equal(shortLayout.leader.arrowTip.y, 0);
+
+  // 3. Short vertical branch at rotation = 0°
+  const pVertA = { x: 50, y: 0 };
+  const pVertB = { x: 50, y: 40 };
+  const vertLayout = calculateBranchBadgeLayout(pVertA, pVertB, badgeW, 0, 38);
+  assert.equal(vertLayout.isShortBranch, true);
+  assert.equal(vertLayout.badgeY, 20);
+  // Badge must be positioned to the right of the vertical line (x > 50)
+  assert.ok(vertLayout.badgeX > 50, `Expected badgeX > 50, got ${vertLayout.badgeX}`);
+  assert.equal(vertLayout.badgeX, 50 + 38);
+  assert.equal(vertLayout.leader.arrowTip.x, 50);
+  assert.equal(vertLayout.leader.arrowTip.y, 20);
 });
 
