@@ -154,6 +154,25 @@ Tabs will be reordered to place **1. Cables Schedule** first, so equipment nodes
   - All backend tests pass (`pytest`).
   - Next.js production build compiles cleanly (`npm run build`).
 
+---
+
+### Phase 10: Same-Level Vertical Cable Tray (Equipment / Panel Drop)
+- **Goal:**
+  1. Enable adding vertical cable trays on the same floor level (e.g. dropping down from an overhead horizontal cable tray to a panel, switchboard, MCC, or field equipment).
+  2. In `RiserModal`, allow choosing `activeLevel` alongside other floor levels, clearly distinguishing between "Same Level - Equipment / Panel Drop" and multi-floor "Floor Riser".
+  3. Allow picking existing equipment/panel nodes on the active level (e.g. `PNL_01`, `MCC-1`) or generating a new drop node (`<sourceNode>_DROP` / `<sourceNode>_PNL`).
+  4. When a new drop node is placed on the same level, offset it by +35px X so both the tray node and drop node are distinctly visible, legible, and independently selectable/draggable without label overlap. For existing nodes, preserve their current coordinates.
+  5. Render the same-level drop branch on the active level canvas as a vertical branch (pink dashed line `#ec4899`, pink callout badge with vertical arrows `↕` and height in meters).
+- **Files Touched / Created:**
+  - `frontend/src/components/floor-plan/riser-modal.tsx`: Support active level option, existing node autocomplete/selection, drop vs rise direction helper, and target node coordinate resolution.
+  - `frontend/src/components/floor-plan/floor-plan-viewer.tsx`: Pass available nodes and existing node positions to `RiserModal`, handle same-level drop target positioning without overwriting existing node locations.
+  - `frontend/src/tests/riser-modal.test.mjs`: Automated unit test verifying same-level vertical tray creation, node suggestion, and target position logic.
+- **Proof of Correctness:**
+  - Unit tests verifying same-level drop and riser generation logic pass.
+  - All frontend tests pass (`npm test`).
+  - All backend tests pass (`pytest`).
+  - Next.js production build succeeds (`npm run build`).
+
 ## 3. GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
@@ -165,3 +184,59 @@ Tabs will be reordered to place **1. Cables Schedule** first, so equipment nodes
 | DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
 
 **VERDICT:** APPROVED BY /plan-eng-review — ready for implementation.
+
+---
+
+### Phase 11: Multi-Endpoint Equipment Drops & Rectangular Callout Box on Floor Plan
+- **Goal:**
+  1. Allow adding multiple equipment drop endpoints from a single tray node on the same floor level (via `RiserModal` and `EditNodeModal`) so engineers don't have to place separate crowded node dots for each equipment drop.
+  2. Render all equipment drop endpoints attached to a parent tray node inside a single clean, draggable **rectangular callout box** on the floor plan canvas (with a single dashed connector line to the parent node and each drop endpoint name stacked neatly inside the rectangle), preventing circle and label crowding.
+  3. Preserve full compatibility with cable routing and branch sizing: each drop endpoint has a vertical drop branch connecting it to the parent tray node, and existing crowded drop nodes can be merged into the rectangular box simply by selecting them in `RiserModal`.
+- **Steps & Proof of Correctness:**
+  - **Step 1 — Data Model & Grouping Helper (`frontend/src/lib/types.ts`, `frontend/src/lib/plan-math.ts`):**
+    - Add optional `parent_node_id?: string` to `NodeCanvasPosition`.
+    - Add pure helper `groupLevelEquipmentDrops(activeLevelNodes, activeLevelBranches, allBranches)` in `plan-math.ts` that identifies equipment drop nodes belonging to a parent node on the active level (via explicit `parent_node_id` or same-level vertical drop branches to leaf endpoints) and computes rectangular callout box dimensions.
+    - *Proof:* Unit tests in `frontend/src/tests/plan-math.test.mjs` verifying multi-drop grouping, leaf detection, and rectangular box layout sizing.
+  - **Step 2 — Multi-Drop Selection in `RiserModal` & `EditNodeModal` (`riser-modal.tsx`, `edit-node-modal.tsx`):**
+    - Upgrade `RiserModal` in same-level drop mode so users can select/check multiple equipment tags from the Cable Schedule (or type/add multiple tags) and create vertical drop branches for all of them in one action, anchoring them into a single rectangular drop group (`parent_node_id: sourceNode`).
+    - Show attached equipment drops inside `EditNodeModal` with quick actions to add more drops or remove individual drop endpoints.
+    - *Proof:* Unit tests in `frontend/src/tests/plan-math.test.mjs` / `branches.test.mjs` verifying multi-drop branch creation and position consolidation.
+  - **Step 3 — Rectangular Drop Box Rendering & Group Dragging on Floor Plan (`floor-plan-viewer.tsx`, `level-drawer.tsx`):**
+    - Suppress duplicate individual node circles and overlapping vertical branch badges for grouped drop nodes.
+    - Render a single dashed drop connector line from the parent node to a counter-rotated rectangular callout box listing all drop point names (plus drop height header).
+    - Support dragging the rectangular drop box as a single unit, clicking individual drop names inside the rectangle to inspect/edit them, and clicking the `+` header action to add more drops.
+    - *Proof:* Run frontend test suite (`npm test`), backend test suite (`pytest`), and production build (`npm run build`).
+
+---
+
+### Phase 12: Direct Destination (To) Column Mapping & Preservation from Excel Upload
+- **Goal:**
+  1. In the Cable Schedule, the **Destination (To)** column (`dest_node`) must strictly point to and preserve the exact value from the Excel column assigned to Destination (To) during file upload (`cableDestCol`).
+  2. Prevent smart node normalization / panel collapsing from replacing `dest_node` with the parent panel name. Any detected or mapped destination panel is preserved separately in `cable.dest_panel` (rendered as the `Panel: <name>` badge), leaving `dest_node` intact with the user's assigned column value.
+  3. Align the Column Mapping Modal UI field labels to **"Destination (To) \*"** and **"Source (From) \*"** to match the Cable Schedule table headers 1:1.
+- **Steps & Proof of Correctness:**
+  - **Step 1 — Mapping & Parser Logic (`frontend/src/lib/excel.ts`):**
+    - In `mapRawDataToCables`, preserve `rawDst` directly as `dst` without allowing `normalizeIecNodes` to overwrite `dst` with `cleanPanel` or collapse to the parent panel. If `cleanPanel` / `resolvedDstPanel` is present, it populates `dest_panel` only.
+    - In `autoDetectCablesMapping`, enhance patterns for `cableDestCol` and `cableSourceCol` for robust header matching.
+    - *Proof:* Unit tests in `frontend/src/tests/excel.test.mjs` verifying `dest_node` faithfully matches the assigned Excel column value across various column names and IEC designations.
+  - **Step 2 — Modal UI Terminology Alignment (`frontend/src/components/mapping-modal.tsx`):**
+    - Update field label from "Dest Node *" to "Destination (To) *" and "Source Node *" to "Source (From) *" so users see exact 1:1 matching with the Cable Schedule table headers.
+    - *Proof:* Visual inspection and verification that select dropdown state and mapping object keys remain seamlessly bound.
+  - **Step 3 — Comprehensive Automated Verification:**
+    - Run `npm test` in `frontend` (all unit tests passing).
+    - Run `.venv\Scripts\python -m pytest` in `backend` (all backend tests passing).
+    - Run `npm run build` in `frontend` (clean production build with 0 TypeScript/lint errors).
+
+---
+
+### Phase 13: Compact Single-Line Branch Pill Badges & Anti-Overlap Callout Layout
+- **Goal:**
+  1. Condense branch display labels on the floor plan canvas by normalizing `Plan -3` / `Level -3` to `L-3` in `formatLevelCode` and adding `formatBranchCanvasLabel(branchId, activeLevel)` in `frontend/src/lib/utils.ts` (e.g. `BR_Plan_-3_02` → `BR-02`) while keeping full `branch_id` values intact in tooltips, tables, and exports.
+  2. Replace the oversized 2-line (`32px`-tall) branch badge in `frontend/src/components/floor-plan/floor-plan-viewer.tsx` with a sleek `16px`-tall single-line pill (`BR-02 · 5.0m`).
+  3. Add collision-aware callout placement (`calculateLevelBranchBadgeLayouts` and `sideSign`/`badgeH` support in `calculateBranchBadgeLayout` in `frontend/src/lib/plan-math.ts`) so adjacent short branches automatically alternate above/below the tray run or stagger leader offsets instead of stacking over each other.
+- **Proof of Correctness:**
+  - Unit tests in `frontend/src/tests/branches.test.mjs` and `frontend/src/tests/plan-math.test.mjs` verifying `formatLevelCode`, `formatBranchCanvasLabel`, `sideSign` callout flipping, and non-overlapping layout for adjacent short branches.
+  - Run `npm --prefix frontend test` (all unit tests pass).
+  - Run `npm --prefix frontend run build` (clean production build with 0 TypeScript/lint errors).
+
+

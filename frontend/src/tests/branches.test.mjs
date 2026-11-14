@@ -1,16 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { incrementIdentifier, formatLevelCode, getNextBranchId } from '../lib/utils.ts';
+import { incrementIdentifier, formatLevelCode, getNextBranchId, formatBranchCanvasLabel } from '../lib/utils.ts';
 
 test('formatLevelCode extracts concise level codes', () => {
   assert.equal(formatLevelCode('Level 0'), 'L0');
   assert.equal(formatLevelCode('Level 1'), 'L1');
   assert.equal(formatLevelCode('level 2'), 'L2');
+  assert.equal(formatLevelCode('Plan -3'), 'L-3');
+  assert.equal(formatLevelCode('Level -2'), 'L-2');
+  assert.equal(formatLevelCode('L-3'), 'L-3');
   assert.equal(formatLevelCode('L0'), 'L0');
   assert.equal(formatLevelCode('l1'), 'L1');
   assert.equal(formatLevelCode('Roof'), 'Roof');
   assert.equal(formatLevelCode('Mezzanine'), 'Mezzanine');
   assert.equal(formatLevelCode('Mezzanine Floor'), 'Mezzanine_Floor');
+});
+
+test('formatBranchCanvasLabel strips redundant level prefix for compact floor plan pills', () => {
+  assert.equal(formatBranchCanvasLabel('BR_Plan_-3_02', 'Plan -3'), 'BR-02');
+  assert.equal(formatBranchCanvasLabel('BR_L0_33', 'Level 0'), 'BR-33');
+  assert.equal(formatBranchCanvasLabel('BR_L-3_04', 'Plan -3'), 'BR-04');
+  assert.equal(formatBranchCanvasLabel('BR_Mezzanine_Floor_04', 'Mezzanine Floor'), 'BR-04');
+  assert.equal(formatBranchCanvasLabel('BR_02', 'Level 1'), 'BR-02');
+  assert.equal(formatBranchCanvasLabel('BR_Plan_-3_MAIN', 'Plan -3'), 'BR-MAIN');
+  assert.equal(formatBranchCanvasLabel('FEEDER_A', 'Plan -3'), 'FEEDER_A');
+  assert.equal(formatBranchCanvasLabel('MAIN_FEEDER_EAST_01', 'Plan -3'), 'MAIN_FEEDER…');
+});
+
+test('getNextBranchId handles legacy Plan_-3 prefixes and generates condensed L-3 IDs', () => {
+  const existing = [
+    { branch_id: 'BR_Plan_-3_01', level: 'Plan -3' },
+    { branch_id: 'BR_Plan_-3_03', level: 'Plan -3' },
+  ];
+  assert.equal(getNextBranchId(existing, 'Plan -3'), 'BR_L-3_04');
 });
 
 test('getNextBranchId generates default naming like BR_L0_33', () => {

@@ -44,6 +44,8 @@ export function incrementIdentifier(str: string): string {
  * - 'Level 0' -> 'L0'
  * - 'Level 1' -> 'L1'
  * - 'Level 2' -> 'L2'
+ * - 'Plan -3' -> 'L-3'
+ * - 'Level -2' -> 'L-2'
  * - 'L0' -> 'L0'
  * - 'l1' -> 'L1'
  * - 'Roof' -> 'Roof'
@@ -52,29 +54,34 @@ export function incrementIdentifier(str: string): string {
 export function formatLevelCode(level: string): string {
   if (!level || !level.trim()) return 'L1';
   const trimmed = level.trim();
-  const match = trimmed.match(/^Level\s*(\d+)$/i);
+  const match = trimmed.match(/^(?:Level|Plan)\s*([+-]?\d+)$/i);
   if (match) {
     return `L${match[1]}`;
   }
-  const lMatch = trimmed.match(/^L(\d+)$/i);
+  const lMatch = trimmed.match(/^L([+-]?\d+)$/i);
   if (lMatch) {
     return `L${lMatch[1]}`;
   }
   return trimmed.replace(/\s+/g, '_');
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Computes the next default sequential branch ID for a given level.
- * Pattern: BR_<LevelCode>_<SerialNumber> (e.g. BR_L0_33, BR_L1_01).
+ * Pattern: BR_<LevelCode>_<SerialNumber> (e.g. BR_L0_33, BR_L1_01, BR_L-3_04).
  *
- * Finds existing branches matching the level code, extracts the highest
- * serial number, increments by 1, and ensures global uniqueness.
+ * Finds existing branches matching the level code (or legacy uncondensed level prefix),
+ * extracts the highest serial number, increments by 1, and ensures global uniqueness.
  */
 export function getNextBranchId(
   existingBranches: Array<{ branch_id: string; level?: string }>,
   level: string
 ): string {
   const levelCode = formatLevelCode(level);
+  const rawLevelCode = level && level.trim() ? level.trim().replace(/\s+/g, '_') : levelCode;
   const prefix = `BR_${levelCode}_`;
 
   const existingIdsSet = new Set(
@@ -84,7 +91,11 @@ export function getNextBranchId(
   let maxSerial = 0;
   let maxPadding = 2;
 
-  const regex = new RegExp(`^BR_${levelCode}_(\\d+)$`, 'i');
+  const levelPatterns = [escapeRegExp(levelCode)];
+  if (rawLevelCode.toLowerCase() !== levelCode.toLowerCase()) {
+    levelPatterns.push(escapeRegExp(rawLevelCode));
+  }
+  const regex = new RegExp(`^BR_(?:${levelPatterns.join('|')})_(\\d+)$`, 'i');
 
   for (const b of existingBranches) {
     const trimmed = b.branch_id.trim();
@@ -110,5 +121,39 @@ export function getNextBranchId(
   }
 
   return candidate;
+}
+
+/**
+ * Condenses a branch ID for compact display on the floor plan canvas
+ * by stripping redundant level prefixes (e.g. 'BR_Plan_-3_02' -> 'BR-02',
+ * 'BR_L0_33' -> 'BR-33') while preserving full IDs in tooltips, tables, and exports.
+ */
+export function formatBranchCanvasLabel(branchId: string, activeLevel?: string): string {
+  const trimmed = branchId.trim();
+  if (!trimmed) return '';
+
+  const serialMatch =
+    trimmed.match(/^BR_.+_(\d+[A-Za-z0-9]*)$/i) ||
+    trimmed.match(/^BR_(\d+[A-Za-z0-9]*)$/i);
+  if (serialMatch) {
+    return `BR-${serialMatch[1]}`;
+  }
+
+  let result = trimmed;
+  if (activeLevel && activeLevel.trim()) {
+    const levelCode = formatLevelCode(activeLevel);
+    const rawLevelCode = activeLevel.trim().replace(/\s+/g, '_');
+    const prefixPatterns = [escapeRegExp(`BR_${levelCode}_`)];
+    if (rawLevelCode.toLowerCase() !== levelCode.toLowerCase()) {
+      prefixPatterns.push(escapeRegExp(`BR_${rawLevelCode}_`));
+    }
+    const prefixRegex = new RegExp(`^(?:${prefixPatterns.join('|')})(.+)$`, 'i');
+    const strippedMatch = trimmed.match(prefixRegex);
+    if (strippedMatch && strippedMatch[1]) {
+      result = `BR-${strippedMatch[1]}`;
+    }
+  }
+
+  return result.length > 12 ? `${result.slice(0, 11)}…` : result;
 }
 

@@ -10,9 +10,11 @@ import {
   screenToIntrinsic,
   intrinsicToScreen,
   calculateBranchBadgeLayout,
+  calculateLevelBranchBadgeLayouts,
   calculateZoomPan,
   calculatePolylineLength,
   getPolylineMidpoint,
+  groupLevelEquipmentDrops,
 } from '../lib/plan-math.ts';
 
 test('calculateDistance returns correct Euclidean distance', () => {
@@ -268,5 +270,157 @@ test('calculateBranchBadgeLayout positions badge along polyline path when waypoi
   assert.equal(layout.badgeX, 150);
   assert.equal(layout.badgeY, 75);
 });
+
+test('calculateBranchBadgeLayout correctly handles same-level vertical drop branches with offset nodes', () => {
+  const badgeW = 60;
+  // Node A is overhead tray tap, Node B is panel drop 35px away on same level
+  const posTray = { x: 200, y: 150 };
+  const posPanel = { x: 235, y: 150 };
+  const midX = (200 + 235) / 2; // 217.5
+  const midY = 150;
+
+  const layout = calculateBranchBadgeLayout(posTray, posPanel, badgeW, 0, 48, true);
+
+  assert.equal(layout.isShortBranch, true, 'Vertical branches must always have callout leader badges');
+  assert.ok(layout.leader !== undefined, 'Must provide leader line and arrowhead');
+  assert.ok(layout.badgeX > midX, `Badge X (${layout.badgeX}) must be offset to the right of branch center (${midX})`);
+  assert.ok(layout.badgeY < midY, `Badge Y (${layout.badgeY}) must be offset upwards of branch center (${midY})`);
+
+  // Arrow tip must point near the branch center perimeter
+  const distFromCenter = Math.hypot(layout.leader.arrowTip.x - midX, layout.leader.arrowTip.y - midY);
+  assert.ok(distFromCenter <= 12, `Arrow tip must point at branch center (<= 12px), got ${distFromCenter}`);
+});
+
+test('groupLevelEquipmentDrops consolidates multiple equipment drops from a single node into a rectangular callout group', () => {
+  const nodePositions = {
+    'L-39': { x: 400, y: 200, level: 'Level 1' },
+    'L-310': { x: 400, y: 100, level: 'Level 1' },
+    'RF05-145S1': { x: 470, y: 210, level: 'Level 1', parent_node_id: 'L-39' },
+    'RF05-149S1': { x: 470, y: 210, level: 'Level 1', parent_node_id: 'L-39' },
+    'RF05-156S1': { x: 470, y: 210, level: 'Level 1', parent_node_id: 'L-39' },
+  };
+
+  const branches = [
+    {
+      branch_id: 'BR_L1_01',
+      node_from: 'L-310',
+      node_to: 'L-39',
+      level: 'Level 1',
+      branch_type: 'horizontal',
+      length_m: 4.5,
+    },
+    {
+      branch_id: 'BR_L1_02',
+      node_from: 'L-39',
+      node_to: 'RF05-145S1',
+      level: 'Level 1',
+      branch_type: 'vertical',
+      length_m: 3.5,
+    },
+    {
+      branch_id: 'BR_L1_03',
+      node_from: 'L-39',
+      node_to: 'RF05-149S1',
+      level: 'Level 1',
+      branch_type: 'vertical',
+      length_m: 3.5,
+    },
+    {
+      branch_id: 'BR_L1_04',
+      node_from: 'L-39',
+      node_to: 'RF05-156S1',
+      level: 'Level 1',
+      branch_type: 'vertical',
+      length_m: 3.5,
+    },
+  ];
+
+  const result = groupLevelEquipmentDrops(nodePositions, branches, 'Level 1');
+  assert.equal(result.groups.length, 1);
+
+  const grp = result.groups[0];
+  assert.equal(grp.parentNodeId, 'L-39');
+  assert.equal(grp.drops.length, 3);
+  assert.deepEqual(
+    grp.drops.map((d) => d.nodeId),
+    ['RF05-145S1', 'RF05-149S1', 'RF05-156S1']
+  );
+  assert.deepEqual(grp.branchIds, ['BR_L1_02', 'BR_L1_03', 'BR_L1_04']);
+  assert.ok(result.groupedDropNodeIds.has('RF05-145S1'));
+  assert.ok(result.groupedDropNodeIds.has('RF05-149S1'));
+  assert.ok(result.groupedDropNodeIds.has('RF05-156S1'));
+  assert.ok(!result.groupedDropNodeIds.has('L-39'));
+  assert.ok(grp.boxWidth >= 120);
+  assert.equal(grp.boxHeight, grp.headerHeight + 3 * grp.rowHeight + 6);
+});
+
+test('calculateBranchBadgeLayout flips callout to opposite side when sideSign is -1', () => {
+  const posA = { x: 0, y: 0 };
+  const posB = { x: 40, y: 0 };
+  const badgeW = 74;
+
+  const topLayout = calculateBranchBadgeLayout(posA, posB, badgeW, 0, 28, false, undefined, 1, 16);
+  const bottomLayout = calculateBranchBadgeLayout(posA, posB, badgeW, 0, 28, false, undefined, -1, 16);
+
+  assert.equal(topLayout.isShortBranch, true);
+  assert.equal(topLayout.badgeX, 20);
+  assert.equal(topLayout.badgeY, -28);
+  assert.equal(topLayout.leader.lineStart.y, -20);
+  assert.equal(topLayout.leader.arrowTip.y, 0);
+
+  assert.equal(bottomLayout.isShortBranch, true);
+  assert.equal(bottomLayout.badgeX, 20);
+  assert.equal(bottomLayout.badgeY, 28);
+  assert.equal(bottomLayout.leader.lineStart.y, 20);
+  assert.equal(bottomLayout.leader.lineEnd.y, 7);
+  assert.equal(bottomLayout.leader.arrowTip.x, 20);
+  assert.equal(bottomLayout.leader.arrowTip.y, 0);
+});
+
+test('calculateLevelBranchBadgeLayouts alternates adjacent short horizontal branches above and below without overlap', () => {
+  const badgeW = 74;
+  const badgeH = 16;
+
+  // Adjacent short branches along the same horizontal tray run (e.g. L-31 -> L-30 -> 1121_Plan-3)
+  const layouts = calculateLevelBranchBadgeLayouts(
+    [
+      {
+        branchId: 'BR_Plan_-3_02',
+        posA: { x: 100, y: 200 },
+        posB: { x: 145, y: 200 },
+        badgeW,
+        badgeH,
+        isVertical: false,
+      },
+      {
+        branchId: 'BR_Plan_-3_01',
+        posA: { x: 145, y: 200 },
+        posB: { x: 195, y: 200 },
+        badgeW,
+        badgeH,
+        isVertical: false,
+      },
+    ],
+    0
+  );
+
+  const first = layouts['BR_Plan_-3_02-0'];
+  const second = layouts['BR_Plan_-3_01-1'];
+
+  assert.ok(first && second, 'Both branch layouts should be returned');
+  assert.equal(first.isShortBranch, true);
+  assert.equal(second.isShortBranch, true);
+
+  // First branch placed above tray line (y < 200), second flips below tray line (y > 200)
+  assert.ok(first.badgeY < 200, `Expected first badge above line (y < 200), got ${first.badgeY}`);
+  assert.ok(second.badgeY > 200, `Expected second badge below line (y > 200), got ${second.badgeY}`);
+
+  // Verify bounding boxes do not overlap
+  const overlapsX = Math.abs(first.badgeX - second.badgeX) < badgeW;
+  const overlapsY = Math.abs(first.badgeY - second.badgeY) < badgeH;
+  assert.equal(overlapsX && overlapsY, false, 'Adjacent badges must not overlap');
+});
+
+
 
 

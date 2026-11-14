@@ -315,19 +315,27 @@ export interface BranchBadgeLayout {
   };
 }
 
-/**
- * Calculates badge placement and optional leader line/arrowhead when branch length
- * is too short to display the badge directly over the tray run.
- * Supports multi-segment polylines with bends/waypoints.
- */
-export function calculateBranchBadgeLayout(
+export interface BranchBadgeInput {
+  branchId: string;
+  posA: Point;
+  posB: Point;
+  badgeW: number;
+  badgeH?: number;
+  isVertical?: boolean;
+  waypoints?: Point[];
+}
+
+function computeBranchBadgeLayoutInternal(
   posA: Point,
   posB: Point,
   badgeW: number,
   rotation: number = 0,
   offsetDistance: number = 38,
   isVertical: boolean = false,
-  waypoints?: Point[]
+  waypoints?: Point[],
+  sideSign: 1 | -1 = 1,
+  badgeH: number = 16,
+  forceCallout: boolean = false
 ): BranchBadgeLayout {
   const allPoints = waypoints && waypoints.length > 0 ? [posA, ...waypoints, posB] : [posA, posB];
   const { point: midPt, dx, dy, totalLen } = getPolylineMidpoint(allPoints);
@@ -337,7 +345,7 @@ export function calculateBranchBadgeLayout(
 
   // Clearance threshold: badge width + 28px safety margin
   const clearanceThreshold = badgeW + 28;
-  const isShortBranch = isVertical || branchLen < clearanceThreshold;
+  const isShortBranch = forceCallout || isVertical || branchLen < clearanceThreshold;
 
   if (!isShortBranch) {
     return {
@@ -351,40 +359,44 @@ export function calculateBranchBadgeLayout(
   const rad = (rotation * Math.PI) / 180;
   const screenUp = { x: -Math.sin(rad), y: -Math.cos(rad) };
   const screenRight = { x: Math.cos(rad), y: -Math.sin(rad) };
+  const halfH = badgeH / 2;
 
   // Special handling for vertical risers or zero-length branches (coincident nodes)
   if (branchLen < 1 || isVertical) {
-    // Offset toward screen top-right so badge never covers the node or label
+    // Offset toward screen top-right (or opposite when sideSign = -1) so badge avoids node label
     const dirX = screenRight.x * 0.85 + screenUp.x * 0.55;
     const dirY = screenRight.y * 0.85 + screenUp.y * 0.55;
     const dirLen = Math.hypot(dirX, dirY) || 1;
-    const chosenN = { x: dirX / dirLen, y: dirY / dirLen };
+    const effectiveN = {
+      x: (dirX / dirLen) * sideSign,
+      y: (dirY / dirLen) * sideSign,
+    };
 
     const offset = Math.max(offsetDistance, 48);
-    const badgeX = midX + chosenN.x * offset;
-    const badgeY = midY + chosenN.y * offset;
+    const badgeX = midX + effectiveN.x * offset;
+    const badgeY = midY + effectiveN.y * offset;
 
     // Arrowhead points toward node perimeter (stopping 8px from node center)
     const tipDist = 8;
     const arrowTip = {
-      x: midX + chosenN.x * tipDist,
-      y: midY + chosenN.y * tipDist,
+      x: midX + effectiveN.x * tipDist,
+      y: midY + effectiveN.y * tipDist,
     };
 
     const arrowLen = 7;
     const arrowHalfWidth = 3.5;
-    const baseX = arrowTip.x + chosenN.x * arrowLen;
-    const baseY = arrowTip.y + chosenN.y * arrowLen;
+    const baseX = arrowTip.x + effectiveN.x * arrowLen;
+    const baseY = arrowTip.y + effectiveN.y * arrowLen;
 
-    const px = -chosenN.y * arrowHalfWidth;
-    const py = chosenN.x * arrowHalfWidth;
+    const px = -effectiveN.y * arrowHalfWidth;
+    const py = effectiveN.x * arrowHalfWidth;
 
     const arrowWing1 = { x: baseX + px, y: baseY + py };
     const arrowWing2 = { x: baseX - px, y: baseY - py };
 
     const lineStart = {
-      x: badgeX - chosenN.x * 16,
-      y: badgeY - chosenN.y * 16,
+      x: badgeX - effectiveN.x * halfH,
+      y: badgeY - effectiveN.y * halfH,
     };
     const lineEnd = { x: baseX, y: baseY };
 
@@ -424,12 +436,17 @@ export function calculateBranchBadgeLayout(
     chosenN = dotR1 >= 0 ? n1 : n2;
   }
 
-  const badgeX = midX + chosenN.x * offsetDistance;
-  const badgeY = midY + chosenN.y * offsetDistance;
+  const effectiveN = {
+    x: chosenN.x * sideSign,
+    y: chosenN.y * sideSign,
+  };
+
+  const badgeX = midX + effectiveN.x * offsetDistance;
+  const badgeY = midY + effectiveN.y * offsetDistance;
 
   // Leader line & arrow geometry
-  const lx = -chosenN.x;
-  const ly = -chosenN.y;
+  const lx = -effectiveN.x;
+  const ly = -effectiveN.y;
 
   // Arrowhead pointing at (midX, midY)
   const arrowLen = 7;
@@ -447,8 +464,8 @@ export function calculateBranchBadgeLayout(
 
   // Leader line connects badge boundary to arrowhead base
   const lineStart = {
-    x: badgeX - chosenN.x * 16,
-    y: badgeY - chosenN.y * 16,
+    x: badgeX - effectiveN.x * halfH,
+    y: badgeY - effectiveN.y * halfH,
   };
   const lineEnd = { x: baseX, y: baseY };
 
@@ -465,4 +482,407 @@ export function calculateBranchBadgeLayout(
     },
   };
 }
+
+/**
+ * Calculates badge placement and optional leader line/arrowhead when branch length
+ * is too short to display the badge directly over the tray run.
+ * Supports multi-segment polylines with bends/waypoints and alternating callout sides.
+ */
+export function calculateBranchBadgeLayout(
+  posA: Point,
+  posB: Point,
+  badgeW: number,
+  rotation: number = 0,
+  offsetDistance: number = 38,
+  isVertical: boolean = false,
+  waypoints?: Point[],
+  sideSign: 1 | -1 = 1,
+  badgeH: number = 16
+): BranchBadgeLayout {
+  return computeBranchBadgeLayoutInternal(
+    posA,
+    posB,
+    badgeW,
+    rotation,
+    offsetDistance,
+    isVertical,
+    waypoints,
+    sideSign,
+    badgeH,
+    false
+  );
+}
+
+interface PlacedBadgeBox {
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+}
+
+function computeBoxOverlapArea(
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  placed: PlacedBadgeBox[]
+): number {
+  let area = 0;
+  for (const box of placed) {
+    const overlapX = (w + box.w) / 2 + 6 - Math.abs(cx - box.cx);
+    const overlapY = (h + box.h) / 2 + 4 - Math.abs(cy - box.cy);
+    if (overlapX > 0 && overlapY > 0) {
+      area += overlapX * overlapY;
+    }
+  }
+  return area;
+}
+
+/**
+ * Computes collision-free badge layouts for all visible branches on a floor level.
+ * Alternates neighboring short branch callouts above/below the tray run and staggers
+ * leader distances when both sides are crowded so badges never stack on top of each other.
+ */
+export function calculateLevelBranchBadgeLayouts(
+  branches: BranchBadgeInput[],
+  rotation: number = 0,
+  baseHorizontalOffset: number = 28,
+  baseVerticalOffset: number = 42
+): Record<string, BranchBadgeLayout> {
+  const result: Record<string, BranchBadgeLayout> = {};
+  const placedBoxes: PlacedBadgeBox[] = [];
+  const origin: Point = { x: 0, y: 0 };
+
+  branches.forEach((branch, idx) => {
+    const badgeH = branch.badgeH ?? 16;
+    const isVertical = Boolean(branch.isVertical);
+    const baseOffset = isVertical ? baseVerticalOffset : baseHorizontalOffset;
+
+    const initial = computeBranchBadgeLayoutInternal(
+      branch.posA,
+      branch.posB,
+      branch.badgeW,
+      rotation,
+      baseOffset,
+      isVertical,
+      branch.waypoints,
+      1,
+      badgeH,
+      false
+    );
+
+    const initialScreen = intrinsicToScreen(
+      { x: initial.badgeX, y: initial.badgeY },
+      origin,
+      1,
+      rotation
+    );
+
+    let chosenLayout: BranchBadgeLayout | null = null;
+    let chosenScreen: Point | null = null;
+
+    if (!initial.isShortBranch) {
+      const overlapArea = computeBoxOverlapArea(
+        initialScreen.x,
+        initialScreen.y,
+        branch.badgeW,
+        badgeH,
+        placedBoxes
+      );
+      if (overlapArea === 0) {
+        chosenLayout = initial;
+        chosenScreen = initialScreen;
+      }
+    }
+
+    if (!chosenLayout) {
+      // Determine screen normal direction to compute safe clearance for vertical segments & risers
+      const allPoints =
+        branch.waypoints && branch.waypoints.length > 0
+          ? [branch.posA, ...branch.waypoints, branch.posB]
+          : [branch.posA, branch.posB];
+      const { point: midPt } = getPolylineMidpoint(allPoints);
+      const probe = computeBranchBadgeLayoutInternal(
+        branch.posA,
+        branch.posB,
+        branch.badgeW,
+        rotation,
+        10,
+        isVertical,
+        branch.waypoints,
+        1,
+        badgeH,
+        true
+      );
+      const midScreen = intrinsicToScreen(midPt, origin, 1, rotation);
+      const probeScreen = intrinsicToScreen(
+        { x: probe.badgeX, y: probe.badgeY },
+        origin,
+        1,
+        rotation
+      );
+      const snx = probeScreen.x - midScreen.x;
+      const sny = probeScreen.y - midScreen.y;
+      const snLen = Math.hypot(snx, sny) || 1;
+      const unitScreenN = { x: snx / snLen, y: sny / snLen };
+
+      const effectiveBaseOffset = isVertical
+        ? Math.max(baseVerticalOffset, 48)
+        : Math.max(
+            baseHorizontalOffset,
+            Math.abs(unitScreenN.x) * (branch.badgeW / 2 + 12)
+          );
+
+      const stepX =
+        Math.abs(unitScreenN.x) > 0.1
+          ? (branch.badgeW + 8) / Math.abs(unitScreenN.x)
+          : Infinity;
+      const stepY =
+        Math.abs(unitScreenN.y) > 0.1
+          ? (badgeH + 6) / Math.abs(unitScreenN.y)
+          : Infinity;
+      const step = Math.max(22, Math.min(stepX, stepY));
+
+      const candidates: Array<{ sideSign: 1 | -1; offset: number }> = [
+        { sideSign: 1, offset: effectiveBaseOffset },
+        { sideSign: -1, offset: effectiveBaseOffset },
+        { sideSign: 1, offset: effectiveBaseOffset + step },
+        { sideSign: -1, offset: effectiveBaseOffset + step },
+        { sideSign: 1, offset: effectiveBaseOffset + step * 2 },
+        { sideSign: -1, offset: effectiveBaseOffset + step * 2 },
+      ];
+
+      let bestLayout: BranchBadgeLayout | null = null;
+      let bestScreen: Point | null = null;
+      let minOverlapArea = Infinity;
+
+      for (const candidate of candidates) {
+        const layout = computeBranchBadgeLayoutInternal(
+          branch.posA,
+          branch.posB,
+          branch.badgeW,
+          rotation,
+          candidate.offset,
+          isVertical,
+          branch.waypoints,
+          candidate.sideSign,
+          badgeH,
+          true
+        );
+        const screenCenter = intrinsicToScreen(
+          { x: layout.badgeX, y: layout.badgeY },
+          origin,
+          1,
+          rotation
+        );
+        const area = computeBoxOverlapArea(
+          screenCenter.x,
+          screenCenter.y,
+          branch.badgeW,
+          badgeH,
+          placedBoxes
+        );
+
+        if (area === 0) {
+          chosenLayout = layout;
+          chosenScreen = screenCenter;
+          break;
+        }
+        if (area < minOverlapArea) {
+          minOverlapArea = area;
+          bestLayout = layout;
+          bestScreen = screenCenter;
+        }
+      }
+
+      if (!chosenLayout) {
+        chosenLayout = bestLayout || initial;
+        chosenScreen = bestScreen || initialScreen;
+      }
+    }
+
+    placedBoxes.push({
+      cx: chosenScreen!.x,
+      cy: chosenScreen!.y,
+      w: branch.badgeW,
+      h: badgeH,
+    });
+
+    result[`${branch.branchId}-${idx}`] = chosenLayout;
+    if (!(branch.branchId in result)) {
+      result[branch.branchId] = chosenLayout;
+    }
+  });
+
+  return result;
+}
+
+export interface EquipmentDropItem {
+  nodeId: string;
+  branchId?: string;
+  lengthM?: number;
+  elevationM?: number;
+}
+
+export interface EquipmentDropGroup {
+  parentNodeId: string;
+  parentPosition: Point;
+  boxPosition: Point;
+  drops: EquipmentDropItem[];
+  branchIds: string[];
+  boxWidth: number;
+  boxHeight: number;
+  headerHeight: number;
+  rowHeight: number;
+}
+
+/**
+ * Groups equipment drop endpoints attached to parent tray nodes on the active floor level.
+ * Detects drops either via explicit `parent_node_id` on `nodePositions` or via same-level
+ * vertical branches terminating at leaf equipment nodes (nodes with no horizontal tray branches).
+ */
+export function groupLevelEquipmentDrops(
+  nodePositions: Record<
+    string,
+    { x: number; y: number; level: string; elevation_m?: number; parent_node_id?: string }
+  >,
+  branches: Array<{
+    branch_id: string;
+    node_from: string;
+    node_to: string;
+    level: string;
+    branch_type: string;
+    length_m: number;
+  }>,
+  activeLevel: string
+): {
+  groups: EquipmentDropGroup[];
+  groupedDropNodeIds: Set<string>;
+  groupedVerticalBranchIds: Set<string>;
+} {
+  const groupsMap = new Map<string, Map<string, EquipmentDropItem>>();
+  const groupedDropNodeIds = new Set<string>();
+  const groupedVerticalBranchIds = new Set<string>();
+
+  // Identify nodes that participate in horizontal tray branches (main tray network nodes)
+  const horizontalNodes = new Set<string>();
+  branches.forEach((b) => {
+    if (b.branch_type === 'horizontal') {
+      if (b.node_from) horizontalNodes.add(b.node_from);
+      if (b.node_to) horizontalNodes.add(b.node_to);
+    }
+  });
+
+  const addDropToParent = (parentId: string, item: EquipmentDropItem) => {
+    if (!parentId || parentId === item.nodeId) return;
+    const parentPos = nodePositions[parentId];
+    if (!parentPos || parentPos.level !== activeLevel) return;
+
+    if (!groupsMap.has(parentId)) {
+      groupsMap.set(parentId, new Map());
+    }
+    const parentDrops = groupsMap.get(parentId)!;
+    const existing = parentDrops.get(item.nodeId);
+    parentDrops.set(item.nodeId, {
+      nodeId: item.nodeId,
+      branchId: item.branchId ?? existing?.branchId,
+      lengthM: item.lengthM ?? existing?.lengthM,
+      elevationM: item.elevationM ?? existing?.elevationM,
+    });
+    groupedDropNodeIds.add(item.nodeId);
+    if (item.branchId) {
+      groupedVerticalBranchIds.add(item.branchId);
+    }
+  };
+
+  // 1. Explicit parent_node_id associations on activeLevel
+  for (const [nodeId, pos] of Object.entries(nodePositions)) {
+    if (pos.level !== activeLevel) continue;
+    if (pos.parent_node_id && pos.parent_node_id !== nodeId) {
+      const parentPos = nodePositions[pos.parent_node_id];
+      if (parentPos && parentPos.level === activeLevel) {
+        addDropToParent(pos.parent_node_id, {
+          nodeId,
+          elevationM: pos.elevation_m,
+        });
+      }
+    }
+  }
+
+  // 2. Same-level vertical drop branches connecting a parent node to a leaf drop node
+  branches.forEach((b) => {
+    if (b.level !== activeLevel || b.branch_type !== 'vertical') return;
+    const posFrom = nodePositions[b.node_from];
+    const posTo = nodePositions[b.node_to];
+    if (!posFrom || !posTo) return;
+    if (posFrom.level !== activeLevel || posTo.level !== activeLevel) return;
+
+    // Case A: node_to explicitly points to node_from as parent, or node_to is a leaf (no horizontal branches)
+    if (
+      posTo.parent_node_id === b.node_from ||
+      (!posFrom.parent_node_id && !horizontalNodes.has(b.node_to))
+    ) {
+      addDropToParent(b.node_from, {
+        nodeId: b.node_to,
+        branchId: b.branch_id,
+        lengthM: b.length_m,
+        elevationM: posTo.elevation_m,
+      });
+    } else if (posFrom.parent_node_id === b.node_to) {
+      addDropToParent(b.node_to, {
+        nodeId: b.node_from,
+        branchId: b.branch_id,
+        lengthM: b.length_m,
+        elevationM: posFrom.elevation_m,
+      });
+    }
+  });
+
+  // Build final EquipmentDropGroup array with rectangular layout metrics
+  const headerHeight = 20;
+  const rowHeight = 20;
+  const paddingY = 6;
+  const groups: EquipmentDropGroup[] = [];
+
+  for (const [parentNodeId, dropsMap] of groupsMap.entries()) {
+    const parentPos = nodePositions[parentNodeId];
+    if (!parentPos || dropsMap.size === 0) continue;
+
+    const drops = Array.from(dropsMap.values());
+    const branchIds = drops.map((d) => d.branchId).filter((id): id is string => Boolean(id));
+
+    // Anchor rectangle at the first drop's position, or offset from parent if coincident
+    const firstDropPos = nodePositions[drops[0].nodeId];
+    let boxPos: Point = firstDropPos
+      ? { x: firstDropPos.x, y: firstDropPos.y }
+      : { x: parentPos.x + 75, y: parentPos.y };
+
+    if (calculateDistance(parentPos, boxPos) < 15) {
+      boxPos = { x: parentPos.x + 75, y: parentPos.y };
+    }
+
+    const maxChars = Math.max(12, ...drops.map((d) => d.nodeId.length));
+    const boxWidth = Math.max(120, Math.round(maxChars * 6.6 + 52));
+    const boxHeight = headerHeight + drops.length * rowHeight + paddingY;
+
+    groups.push({
+      parentNodeId,
+      parentPosition: { x: parentPos.x, y: parentPos.y },
+      boxPosition: boxPos,
+      drops,
+      branchIds,
+      boxWidth,
+      boxHeight,
+      headerHeight,
+      rowHeight,
+    });
+  }
+
+  return {
+    groups,
+    groupedDropNodeIds,
+    groupedVerticalBranchIds,
+  };
+}
+
 

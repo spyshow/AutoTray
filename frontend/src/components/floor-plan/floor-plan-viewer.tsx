@@ -16,8 +16,9 @@ import {
   findNearestNode,
   screenToIntrinsic,
   calculateRotatedCenter,
-  calculateBranchBadgeLayout,
+  calculateLevelBranchBadgeLayouts,
   calculateZoomPan,
+  groupLevelEquipmentDrops,
 } from '@/lib/plan-math';
 import {
   savePlanBlob,
@@ -25,7 +26,7 @@ import {
   deletePlanBlob,
 } from '@/lib/plan-storage';
 import { renderPdfPageToCanvas, getPdfPageDimensions } from '@/lib/pdf-loader';
-import { incrementIdentifier, getNextBranchId } from '@/lib/utils';
+import { incrementIdentifier, getNextBranchId, formatBranchCanvasLabel } from '@/lib/utils';
 import { FloorPlanToolbar, FloorPlanTool } from './floor-plan-toolbar';
 import { CalibrateModal } from './calibrate-modal';
 import { NodePlacementPopover } from './node-placement-popover';
@@ -183,6 +184,7 @@ export function FloorPlanViewer({
 
   // Node Dragging & Editing state
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingDropGroupParentId, setDraggingDropGroupParentId] = useState<string | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const nodeMouseDownPosRef = useRef<Point>({ x: 0, y: 0 });
   const handleRotateRef = useRef<() => void>(() => {});
@@ -617,7 +619,10 @@ export function FloorPlanViewer({
   // Handle Mouse Down on Canvas Container
   const handleMouseDown = (e: React.MouseEvent) => {
     // Middle click or Alt/Space held or select tool background click -> Pan
-    if (e.button === 1 || (e.button === 0 && activeTool === 'select' && !draggingNodeId)) {
+    if (
+      e.button === 1 ||
+      (e.button === 0 && activeTool === 'select' && !draggingNodeId && !draggingDropGroupParentId)
+    ) {
       setIsPanning(true);
       panStartRef.current = { x: e.clientX - panRef.current.x, y: e.clientY - panRef.current.y };
       return;
@@ -687,6 +692,37 @@ export function FloorPlanViewer({
     const intrinsic = getIntrinsicPoint(e.clientX, e.clientY);
     setMousePos(intrinsic);
 
+    // Rectangular Equipment Drop Group dragging
+    if (draggingDropGroupParentId && project.node_positions) {
+      const grouping = groupLevelEquipmentDrops(
+        project.node_positions,
+        project.branches,
+        activeLevel
+      );
+      const grp = grouping.groups.find((g) => g.parentNodeId === draggingDropGroupParentId);
+      if (grp) {
+        const updatedPositions = { ...project.node_positions };
+        const nextX = Math.round(intrinsic.x);
+        const nextY = Math.round(intrinsic.y);
+        grp.drops.forEach((d) => {
+          const existing = updatedPositions[d.nodeId];
+          if (existing) {
+            updatedPositions[d.nodeId] = {
+              ...existing,
+              x: nextX,
+              y: nextY,
+              parent_node_id: draggingDropGroupParentId,
+            };
+          }
+        });
+        onUpdateProject({
+          ...project,
+          node_positions: updatedPositions,
+        });
+      }
+      return;
+    }
+
     // Node dragging
     if (draggingNodeId && project.node_positions) {
       const existing = project.node_positions[draggingNodeId];
@@ -731,6 +767,7 @@ export function FloorPlanViewer({
   const handleMouseUp = () => {
     setIsPanning(false);
     setDraggingNodeId(null);
+    setDraggingDropGroupParentId(null);
   };
 
   // Node Click Handlers
@@ -866,34 +903,104 @@ export function FloorPlanViewer({
     setIsPlacementModalOpen(false);
   };
 
-  // Confirm Vertical Riser
+  // Confirm Vertical Riser / Equipment Drop (Single or Multiple Drop Endpoints)
   const handleConfirmRiser = (payload: {
     branchId: string;
     sourceNode: string;
     targetNode: string;
+    targetNodes?: string[];
     targetLevel: string;
     heightM: number;
     targetPosition: NodeCanvasPosition;
   }) => {
-    const newRiserBranch: Branch = {
-      branch_id: payload.branchId,
-      node_from: payload.sourceNode,
-      node_to: payload.targetNode,
-      level: activeLevel,
-      branch_type: 'vertical',
-      length_m: payload.heightM,
-      is_manual_length: true,
+    const targetNodes =
+      payload.targetNodes && payload.targetNodes.length > 0
+        ? payload.targetNodes
+        : [payload.targetNode];
+
+    const isSameLevelDrop = payload.targetLevel === activeLevel;
+    const runningBranches: Branch[] = [...project.branches];
+    const updatedPositions: Record<string, NodeCanvasPosition> = {
+      ...(project.node_positions || {}),
     };
 
-    const updatedPositions = {
-      ...(project.node_positions || {}),
-      [payload.targetNode]: payload.targetPosition,
-    };
+    targetNodes.forEach((tNode, idx) => {
+      // Check if a vertical branch between sourceNode and tNode already exists on activeLevel
+      const alreadyConnected = runningBranches.some(
+        (b) =>
+          b.level === activeLevel &&
+          b.branch_type === 'vertical' &&
+          ((b.node_from === payload.sourceNode && b.node_to === tNode) ||
+            (b.node_from === tNode && b.node_to === payload.sourceNode))
+      );
+
+      if (!alreadyConnected) {
+        const bId =
+          idx === 0 && payload.branchId
+            ? payload.branchId
+            : getNextBranchId(runningBranches, activeLevel);
+        runningBranches.push({
+          branch_id: bId,
+          node_from: payload.sourceNode,
+          node_to: tNode,
+          level: activeLevel,
+          branch_type: 'vertical',
+          length_m: payload.heightM,
+          is_manual_length: true,
+        });
+      }
+
+      if (isSameLevelDrop) {
+        updatedPositions[tNode] = {
+          ...payload.targetPosition,
+          parent_node_id: payload.sourceNode,
+        };
+      } else {
+        const existingPos = project.node_positions?.[tNode];
+        updatedPositions[tNode] =
+          existingPos && existingPos.level === payload.targetLevel
+            ? existingPos
+            : payload.targetPosition;
+      }
+    });
+
+    // Ensure any pre-existing drop nodes for sourceNode on activeLevel share the same rectangular box position
+    if (isSameLevelDrop) {
+      Object.entries(updatedPositions).forEach(([nId, pos]) => {
+        if (pos.level === activeLevel && pos.parent_node_id === payload.sourceNode) {
+          updatedPositions[nId] = {
+            ...pos,
+            x: payload.targetPosition.x,
+            y: payload.targetPosition.y,
+          };
+        }
+      });
+    }
 
     onUpdateProject({
       ...project,
-      branches: [...project.branches, newRiserBranch],
+      branches: runningBranches,
       node_positions: updatedPositions,
+    });
+  };
+
+  // Remove a single equipment drop endpoint from a parent node's rectangular group
+  const handleRemoveEquipmentDrop = (dropNodeId: string) => {
+    const updatedPositions = { ...(project.node_positions || {}) };
+    delete updatedPositions[dropNodeId];
+
+    const updatedBranches = project.branches.filter(
+      (b) =>
+        !(
+          b.branch_type === 'vertical' &&
+          (b.node_from === dropNodeId || b.node_to === dropNodeId)
+        )
+    );
+
+    onUpdateProject({
+      ...project,
+      node_positions: updatedPositions,
+      branches: updatedBranches,
     });
   };
 
@@ -952,12 +1059,17 @@ export function FloorPlanViewer({
 
     const isRenamed = oldId !== newId;
 
-    // 1. Update node_positions
+    // 1. Update node_positions (and cascade parent_node_id if a parent node was renamed)
     const updatedPositions: Record<string, NodeCanvasPosition> = {
       ...(project.node_positions || {}),
     };
     if (isRenamed) {
       delete updatedPositions[oldId];
+      Object.entries(updatedPositions).forEach(([nId, pos]) => {
+        if (pos.parent_node_id === oldId) {
+          updatedPositions[nId] = { ...pos, parent_node_id: newId };
+        }
+      });
     }
     updatedPositions[newId] = {
       ...currentPos,
@@ -1073,6 +1185,77 @@ export function FloorPlanViewer({
       ([_, pos]) => pos.level === activeLevel
     );
   }, [project.node_positions, activeLevel]);
+
+  // Group equipment drops attached to parent nodes on active level into rectangular callout boxes
+  const levelDropGrouping = useMemo(() => {
+    return groupLevelEquipmentDrops(
+      project.node_positions || {},
+      project.branches,
+      activeLevel
+    );
+  }, [project.node_positions, project.branches, activeLevel]);
+
+  // Precompute compact single-line pill badge metrics and collision-free layout
+  const { visibleLevelBranches, branchBadgeLayouts } = useMemo(() => {
+    const badgeH = 16;
+    const visible: Array<{
+      branch: Branch;
+      posA: Point;
+      posB: Point;
+      shortName: string;
+      lenStr: string;
+      badgeW: number;
+      badgeH: number;
+      isVertical: boolean;
+    }> = [];
+
+    activeLevelBranches.forEach((branch) => {
+      if (levelDropGrouping.groupedVerticalBranchIds.has(branch.branch_id)) {
+        return;
+      }
+      const posA = project.node_positions?.[branch.node_from];
+      const posB = project.node_positions?.[branch.node_to];
+      if (!posA || !posB) return;
+
+      const isVertical = branch.branch_type === 'vertical';
+      const shortName = formatBranchCanvasLabel(branch.branch_id, activeLevel);
+      const lenStr = `${branch.length_m.toFixed(1)}m${isVertical ? '↕' : ''}`;
+      const fullLabel = `${shortName} · ${lenStr}`;
+      const badgeW = Math.max(48, Math.round(fullLabel.length * 5.2 + 12));
+
+      visible.push({
+        branch,
+        posA,
+        posB,
+        shortName,
+        lenStr,
+        badgeW,
+        badgeH,
+        isVertical,
+      });
+    });
+
+    const layouts = calculateLevelBranchBadgeLayouts(
+      visible.map((item) => ({
+        branchId: item.branch.branch_id,
+        posA: item.posA,
+        posB: item.posB,
+        badgeW: item.badgeW,
+        badgeH: item.badgeH,
+        isVertical: item.isVertical,
+        waypoints: item.branch.waypoints,
+      })),
+      rotation
+    );
+
+    return { visibleLevelBranches: visible, branchBadgeLayouts: layouts };
+  }, [
+    activeLevelBranches,
+    levelDropGrouping.groupedVerticalBranchIds,
+    project.node_positions,
+    activeLevel,
+    rotation,
+  ]);
 
   // Rubber-band line target calculation for branch tracing
   const traceEndPoint = useMemo(() => {
@@ -1206,23 +1389,26 @@ export function FloorPlanViewer({
             </defs>
 
             {/* Traced Cable Tray Branches */}
-            {activeLevelBranches.map((branch, branchIdx) => {
-              const posA = project.node_positions?.[branch.node_from];
-              const posB = project.node_positions?.[branch.node_to];
-              if (!posA || !posB) return null;
-
-              const isSelected = selectedBranchId === branch.branch_id;
-              const isVertical = branch.branch_type === 'vertical';
-              const badgeW = Math.max(56, branch.branch_id.length * 7.5 + 16);
-              const badgeLayout = calculateBranchBadgeLayout(
+            {visibleLevelBranches.map((item, branchIdx) => {
+              const {
+                branch,
                 posA,
                 posB,
+                shortName,
+                lenStr,
                 badgeW,
-                rotation,
-                isVertical ? 48 : 38,
+                badgeH,
                 isVertical,
-                branch.waypoints
-              );
+              } = item;
+
+              const isSelected = selectedBranchId === branch.branch_id;
+              const badgeLayout =
+                branchBadgeLayouts[`${branch.branch_id}-${branchIdx}`] ||
+                branchBadgeLayouts[branch.branch_id] || {
+                  isShortBranch: false,
+                  badgeX: (posA.x + posB.x) / 2,
+                  badgeY: (posA.y + posB.y) / 2,
+                };
               const { badgeX, badgeY, isShortBranch, leader } = badgeLayout;
 
               const branchPoints = branch.waypoints && branch.waypoints.length > 0
@@ -1318,51 +1504,32 @@ export function FloorPlanViewer({
                     </g>
                   )}
 
-                  {/* Branch Tag Badge: Name above length */}
+                  {/* Branch Tag Badge: Compact single-line pill */}
                   <g transform={`translate(${badgeX}, ${badgeY}) rotate(${-rotation})`}>
                     <rect
                       x={-badgeW / 2}
-                      y={-16}
+                      y={-badgeH / 2}
                       width={badgeW}
-                      height={32}
+                      height={badgeH}
                       rx={4}
                       fill={isSelected ? '#1e3a8a' : isVertical ? '#4a044e' : '#0f172a'}
                       fillOpacity={0.92}
                       stroke={badgeStroke}
                       strokeWidth={isSelected ? 1.5 : 1}
                     />
-                    <line
-                      x1={-badgeW / 2 + 5}
-                      y1={0}
-                      x2={badgeW / 2 - 5}
-                      y2={0}
-                      stroke={isSelected ? '#3b82f6' : isVertical ? '#ec4899' : '#1e3a8a'}
-                      strokeWidth={0.75}
-                      strokeDasharray="2,2"
-                    />
-                    {/* Branch Name above */}
                     <text
                       x={0}
-                      y={-4}
+                      y={3}
                       textAnchor="middle"
-                      fill={isSelected ? '#bfdbfe' : isVertical ? '#f472b6' : '#93c5fd'}
-                      fontSize={9.5}
+                      fontSize={8.5}
                       fontWeight="bold"
                       fontFamily="monospace"
                     >
-                      {branch.branch_id}
-                    </text>
-                    {/* Branch Length below */}
-                    <text
-                      x={0}
-                      y={11}
-                      textAnchor="middle"
-                      fill="#ffffff"
-                      fontSize={10}
-                      fontWeight="600"
-                      fontFamily="monospace"
-                    >
-                      {branch.length_m.toFixed(1)}m{isVertical ? ' ↕' : ''}
+                      <tspan fill={isSelected ? '#bfdbfe' : isVertical ? '#f472b6' : '#93c5fd'}>
+                        {shortName}
+                      </tspan>
+                      <tspan fill="#64748b">{' · '}</tspan>
+                      <tspan fill="#ffffff">{lenStr}</tspan>
                     </text>
                   </g>
                 </g>
@@ -1474,8 +1641,205 @@ export function FloorPlanViewer({
               </g>
             )}
 
+            {/* Rectangular Equipment Drop Callout Boxes (Multi-Drop Grouping) */}
+            {levelDropGrouping.groups.map((grp) => {
+              const halfW = grp.boxWidth / 2;
+              const halfH = grp.boxHeight / 2;
+              const avgLen =
+                grp.drops.find((d) => d.lengthM !== undefined)?.lengthM ?? 3.5;
+
+              return (
+                <g key={`drop-group-${grp.parentNodeId}`}>
+                  {/* Dashed connector line from Parent Tray Node to Drop Rectangle */}
+                  <line
+                    x1={grp.parentPosition.x}
+                    y1={grp.parentPosition.y}
+                    x2={grp.boxPosition.x}
+                    y2={grp.boxPosition.y}
+                    stroke="#ec4899"
+                    strokeWidth={2.5}
+                    strokeDasharray="6,4"
+                    className="pointer-events-none"
+                  />
+
+                  {/* Draggable Counter-Rotated Rectangular Callout Box */}
+                  <g
+                    transform={`translate(${grp.boxPosition.x}, ${grp.boxPosition.y}) rotate(${-rotation})`}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      nodeMouseDownPosRef.current = { x: e.clientX, y: e.clientY };
+                      if (activeTool === 'select' && e.button === 0) {
+                        setDraggingDropGroupParentId(grp.parentNodeId);
+                      }
+                    }}
+                    className="cursor-move"
+                  >
+                    {/* Outer Rectangular Container */}
+                    <rect
+                      x={-halfW}
+                      y={-halfH}
+                      width={grp.boxWidth}
+                      height={grp.boxHeight}
+                      rx={5}
+                      fill="#ffffff"
+                      fillOpacity={0.96}
+                      stroke="#db2777"
+                      strokeWidth={2}
+                      filter="url(#branchShadow)"
+                    />
+
+                    {/* Top Header Bar */}
+                    <rect
+                      x={-halfW}
+                      y={-halfH}
+                      width={grp.boxWidth}
+                      height={grp.headerHeight}
+                      rx={4}
+                      fill="#db2777"
+                    />
+                    {/* Square bottom corners of header */}
+                    <rect
+                      x={-halfW}
+                      y={-halfH + grp.headerHeight - 4}
+                      width={grp.boxWidth}
+                      height={4}
+                      fill="#db2777"
+                    />
+
+                    {/* Header Title: Parent Node & Drop Height */}
+                    <text
+                      x={-halfW + 7}
+                      y={-halfH + 13.5}
+                      textAnchor="start"
+                      fill="#ffffff"
+                      fontSize={9}
+                      fontWeight="bold"
+                      fontFamily="monospace"
+                    >
+                      {`↓ ${grp.parentNodeId} (${avgLen.toFixed(1)}m)`}
+                    </text>
+
+                    {/* Header Quick '+' Button to add more drops */}
+                    <g
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const distMoved = Math.hypot(
+                          e.clientX - nodeMouseDownPosRef.current.x,
+                          e.clientY - nodeMouseDownPosRef.current.y
+                        );
+                        if (distMoved >= 6) return;
+                        setRiserSourceNode(grp.parentNodeId);
+                        setIsRiserModalOpen(true);
+                      }}
+                      className="cursor-pointer"
+                    >
+                      <title>{`Add another equipment drop to ${grp.parentNodeId}`}</title>
+                      <rect
+                        x={halfW - 19}
+                        y={-halfH + 3}
+                        width={15}
+                        height={14}
+                        rx={3}
+                        fill="#be185d"
+                        stroke="#fbcfe8"
+                        strokeWidth={0.75}
+                      />
+                      <text
+                        x={halfW - 11.5}
+                        y={-halfH + 13}
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        fontSize={10}
+                        fontWeight="bold"
+                        fontFamily="monospace"
+                      >
+                        +
+                      </text>
+                    </g>
+
+                    {/* Drop Endpoint Rows Inside the Rectangle */}
+                    {grp.drops.map((drop, idx) => {
+                      const rowTop = -halfH + grp.headerHeight + 2 + idx * grp.rowHeight;
+                      const rowCenterY = rowTop + grp.rowHeight / 2;
+                      const isRowSelected = selectedNodeId === drop.nodeId;
+
+                      return (
+                        <g
+                          key={drop.nodeId}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (activeTool === 'trace_branch') {
+                              handleNodeClick(drop.nodeId, e);
+                              return;
+                            }
+                            const distMoved = Math.hypot(
+                              e.clientX - nodeMouseDownPosRef.current.x,
+                              e.clientY - nodeMouseDownPosRef.current.y
+                            );
+                            if (distMoved >= 6) return;
+                            setSelectedNodeId(drop.nodeId);
+                            setSelectedBranchId(null);
+                            setEditingNodeId(drop.nodeId);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <title>{`Equipment Drop: ${drop.nodeId} (from ${grp.parentNodeId}) — Click to edit, drag box to move`}</title>
+                          {/* Row highlight background */}
+                          <rect
+                            x={-halfW + 2}
+                            y={rowTop}
+                            width={grp.boxWidth - 4}
+                            height={grp.rowHeight}
+                            rx={2}
+                            fill={isRowSelected ? '#fce7f3' : 'transparent'}
+                          />
+                          {/* Row separator line */}
+                          {idx > 0 && (
+                            <line
+                              x1={-halfW + 6}
+                              y1={rowTop}
+                              x2={halfW - 6}
+                              y2={rowTop}
+                              stroke="#f1f5f9"
+                              strokeWidth={1}
+                            />
+                          )}
+                          {/* Terminal square marker */}
+                          <rect
+                            x={-halfW + 8}
+                            y={rowCenterY - 3}
+                            width={6}
+                            height={6}
+                            rx={1.5}
+                            fill="#ec4899"
+                          />
+                          {/* Drop Endpoint Name */}
+                          <text
+                            x={-halfW + 19}
+                            y={rowCenterY + 3.5}
+                            textAnchor="start"
+                            fill="#0f172a"
+                            fontSize={10}
+                            fontWeight="bold"
+                            fontFamily="monospace"
+                          >
+                            {drop.nodeId}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
+                </g>
+              );
+            })}
+
             {/* Placed Nodes on Active Level */}
             {activeLevelNodes.map(([nodeId, pos]) => {
+              // Skip individual circle rendering for drop nodes consolidated inside a rectangular drop box
+              if (levelDropGrouping.groupedDropNodeIds.has(nodeId)) {
+                return null;
+              }
+
               const isSelected = selectedNodeId === nodeId;
               const isSnapped = snappedNodeUnderMouse === nodeId;
               const isTraceOrigin = traceStartNode === nodeId;
@@ -1671,6 +2035,13 @@ export function FloorPlanViewer({
           activeLevel={activeLevel}
           allLevels={allLevels}
           defaultBranchId={getNextBranchId(project.branches, activeLevel)}
+          availableOptions={availableOptions}
+          nodePositions={project.node_positions}
+          existingDropNodes={
+            levelDropGrouping.groups
+              .find((g) => g.parentNodeId === riserSourceNode)
+              ?.drops.map((d) => d.nodeId) || []
+          }
           onConfirm={handleConfirmRiser}
         />
       )}
@@ -1690,6 +2061,10 @@ export function FloorPlanViewer({
             (c) => c.source_node === editingNodeId || c.dest_node === editingNodeId
           )}
           existingNodeIds={alreadyPlacedNodes}
+          equipmentDrops={
+            levelDropGrouping.groups.find((g) => g.parentNodeId === editingNodeId)?.drops || []
+          }
+          onRemoveEquipmentDrop={handleRemoveEquipmentDrop}
           onSave={handleSaveEditedNode}
           onAddRiser={(nodeId) => {
             setEditingNodeId(null);
