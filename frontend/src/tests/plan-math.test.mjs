@@ -19,6 +19,7 @@ import {
   mapPointBetweenLevels,
   getOrderedLevels,
   applyLevelOrderAndRenames,
+  computeCustomOffsetBranchBadgeLayout,
 } from '../lib/plan-math.ts';
 
 test('calculateDistance returns correct Euclidean distance', () => {
@@ -589,6 +590,61 @@ test('applyLevelOrderAndRenames reorders levels and cascades renames across bran
   const sortedAfter = getOrderedLevels(result.branches, result.floorPlans, result.nodePositions);
   assert.deepEqual(sortedAfter, ['First Floor', 'Ground Floor', 'Roof']);
 });
+
+test('computeCustomOffsetBranchBadgeLayout positions badge at custom offset with leader arrow when offset >= 14px', () => {
+  const posA = { x: 100, y: 100 };
+  const posB = { x: 300, y: 100 };
+
+  const nearCenter = computeCustomOffsetBranchBadgeLayout(posA, posB, { x: 4, y: 5 }, 70, 16, false);
+  assert.equal(nearCenter.isShortBranch, false);
+  assert.equal(nearCenter.badgeX, 204);
+  assert.equal(nearCenter.badgeY, 105);
+  assert.equal(nearCenter.leader, undefined);
+
+  const dragged = computeCustomOffsetBranchBadgeLayout(posA, posB, { x: 40, y: -30 }, 70, 16, true);
+  assert.equal(dragged.isShortBranch, true);
+  assert.equal(dragged.badgeX, 240);
+  assert.equal(dragged.badgeY, 70);
+  assert.ok(dragged.leader, 'Dragged badge far from midpoint should emit a leader arrow');
+  assert.equal(dragged.leader.arrowTip.x, 200 + (40 / 50) * 8);
+  assert.equal(dragged.leader.arrowTip.y, 100 + (-30 / 50) * 8);
+});
+
+test('calculateLevelBranchBadgeLayouts honors custom badgeOffset and avoids overlapping it with neighboring badges', () => {
+  const layouts = calculateLevelBranchBadgeLayouts(
+    [
+      {
+        branchId: 'BR-01',
+        posA: { x: 100, y: 200 },
+        posB: { x: 140, y: 200 },
+        badgeW: 74,
+        badgeH: 16,
+        isVertical: true,
+        badgeOffset: { x: 55, y: -45 },
+      },
+      {
+        branchId: 'BR-02',
+        posA: { x: 100, y: 200 },
+        posB: { x: 140, y: 200 },
+        badgeW: 74,
+        badgeH: 16,
+        isVertical: true,
+      },
+    ],
+    0
+  );
+
+  const customLayout = layouts['BR-01-0'];
+  const autoLayout = layouts['BR-02-1'];
+  assert.equal(customLayout.badgeX, 175);
+  assert.equal(customLayout.badgeY, 155);
+  assert.equal(customLayout.isShortBranch, true);
+
+  const overlapsX = Math.abs(customLayout.badgeX - autoLayout.badgeX) < 74;
+  const overlapsY = Math.abs(customLayout.badgeY - autoLayout.badgeY) < 16;
+  assert.equal(overlapsX && overlapsY, false, 'Auto badge must avoid user-dragged badge bounding box');
+});
+
 
 
 

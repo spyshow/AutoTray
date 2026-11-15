@@ -108,6 +108,7 @@ export interface Branch {
   weight_override_kg_m?: number;
   is_manual_length?: boolean;
   waypoints?: Point[];
+  badge_offset?: Point;
 }
 
 export interface Cable {
@@ -327,6 +328,7 @@ export interface NodeCanvasPosition {
   level: string;
   elevation_m?: number;
   parent_node_id?: string; // Parent tray node ID when this node is a grouped equipment drop
+  label_offset?: { x: number; y: number }; // Custom offset from node center for draggable node label
 }
 
 export interface Project {

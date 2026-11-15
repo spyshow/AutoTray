@@ -12,6 +12,7 @@ import {
   calculateDistance,
   calculateBranchLength,
   calculatePolylineLength,
+  getPolylineMidpoint,
   applyOrthogonalSnap,
   findNearestNode,
   screenToIntrinsic,
@@ -186,9 +187,12 @@ export function FloorPlanViewer({
 
   // Node Dragging & Editing state
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingNodeLabelId, setDraggingNodeLabelId] = useState<string | null>(null);
+  const [draggingBranchBadgeId, setDraggingBranchBadgeId] = useState<string | null>(null);
   const [draggingDropGroupParentId, setDraggingDropGroupParentId] = useState<string | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const nodeMouseDownPosRef = useRef<Point>({ x: 0, y: 0 });
+  const branchBadgeMouseDownPosRef = useRef<Point>({ x: 0, y: 0 });
   const handleRotateRef = useRef<() => void>(() => {});
 
   // Cascade delete dialog
@@ -630,7 +634,12 @@ export function FloorPlanViewer({
     // Middle click or Alt/Space held or select tool background click -> Pan
     if (
       e.button === 1 ||
-      (e.button === 0 && activeTool === 'select' && !draggingNodeId && !draggingDropGroupParentId)
+      (e.button === 0 &&
+        activeTool === 'select' &&
+        !draggingNodeId &&
+        !draggingNodeLabelId &&
+        !draggingBranchBadgeId &&
+        !draggingDropGroupParentId)
     ) {
       setIsPanning(true);
       panStartRef.current = { x: e.clientX - panRef.current.x, y: e.clientY - panRef.current.y };
@@ -707,6 +716,50 @@ export function FloorPlanViewer({
     const intrinsic = getIntrinsicPoint(e.clientX, e.clientY);
     setMousePos(intrinsic);
 
+    // Node Label dragging (independently repositions node tag with leader line)
+    if (draggingNodeLabelId && project.node_positions) {
+      const existing = project.node_positions[draggingNodeLabelId];
+      if (existing) {
+        const dx = Math.round(intrinsic.x - existing.x);
+        const dy = Math.round(intrinsic.y - existing.y);
+        onUpdateProject({
+          ...project,
+          node_positions: {
+            ...project.node_positions,
+            [draggingNodeLabelId]: {
+              ...existing,
+              label_offset: { x: dx, y: dy },
+            },
+          },
+        });
+      }
+      return;
+    }
+
+    // Branch/Riser Pill Badge dragging
+    if (draggingBranchBadgeId && project.node_positions) {
+      const updatedBranches = project.branches.map((b) => {
+        if (b.branch_id !== draggingBranchBadgeId || b.level !== activeLevel) return b;
+        const posA = project.node_positions![b.node_from];
+        const posB = project.node_positions![b.node_to];
+        if (!posA || !posB) return b;
+        const pts = b.waypoints && b.waypoints.length > 0 ? [posA, ...b.waypoints, posB] : [posA, posB];
+        const { point: midPt } = getPolylineMidpoint(pts);
+        return {
+          ...b,
+          badge_offset: {
+            x: Math.round(intrinsic.x - midPt.x),
+            y: Math.round(intrinsic.y - midPt.y),
+          },
+        };
+      });
+      onUpdateProject({
+        ...project,
+        branches: updatedBranches,
+      });
+      return;
+    }
+
     // Rectangular Equipment Drop Group dragging
     if (draggingDropGroupParentId && project.node_positions) {
       const grouping = groupLevelEquipmentDrops(
@@ -782,6 +835,8 @@ export function FloorPlanViewer({
   const handleMouseUp = () => {
     setIsPanning(false);
     setDraggingNodeId(null);
+    setDraggingNodeLabelId(null);
+    setDraggingBranchBadgeId(null);
     setDraggingDropGroupParentId(null);
   };
 
@@ -1364,6 +1419,7 @@ export function FloorPlanViewer({
         badgeH: item.badgeH,
         isVertical: item.isVertical,
         waypoints: item.branch.waypoints,
+        badgeOffset: item.branch.badge_offset,
       })),
       rotation
     );
@@ -1666,7 +1722,27 @@ export function FloorPlanViewer({
                   )}
 
                   {/* Branch Tag Badge: Compact single-line pill */}
-                  <g transform={`translate(${badgeX}, ${badgeY}) rotate(${-rotation})`}>
+                  <g
+                    transform={`translate(${badgeX}, ${badgeY}) rotate(${-rotation})`}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      branchBadgeMouseDownPosRef.current = { x: e.clientX, y: e.clientY };
+                      if (activeTool === 'select' && e.button === 0) {
+                        setDraggingBranchBadgeId(branch.branch_id);
+                      }
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const distMoved = Math.hypot(
+                        e.clientX - branchBadgeMouseDownPosRef.current.x,
+                        e.clientY - branchBadgeMouseDownPosRef.current.y
+                      );
+                      if (distMoved >= 6) return;
+                      setSelectedBranchId(branch.branch_id);
+                      setSelectedNodeId(null);
+                    }}
+                    className={activeTool === 'select' ? 'cursor-move' : 'cursor-pointer'}
+                  >
                     <rect
                       x={-badgeW / 2}
                       y={-badgeH / 2}
@@ -2099,22 +2175,65 @@ export function FloorPlanViewer({
                     filter="url(#nodeGlow)"
                   />
 
-                  {/* Node Label Text */}
-                  <text
-                    x={0}
-                    y={-10}
-                    transform={rotation ? `rotate(${-rotation})` : undefined}
-                    textAnchor="middle"
-                    fill="#0f172a"
-                    stroke="#ffffff"
-                    strokeWidth={2.5}
-                    paintOrder="stroke"
-                    fontSize={10}
-                    fontWeight="bold"
-                    fontFamily="monospace"
-                  >
-                    {nodeId}
-                  </text>
+                  {/* Node Label (independently draggable in Select mode with leader line) */}
+                  {(() => {
+                    const labelOffset = pos.label_offset || { x: 0, y: -12 };
+                    const labelDist = Math.hypot(labelOffset.x, labelOffset.y);
+                    const labelW = Math.max(34, nodeId.length * 6.5 + 8);
+                    return (
+                      <>
+                        {labelDist > 18 && (
+                          <line
+                            x1={(labelOffset.x / labelDist) * 7}
+                            y1={(labelOffset.y / labelDist) * 7}
+                            x2={labelOffset.x}
+                            y2={labelOffset.y}
+                            stroke={hasRiser ? '#ec4899' : '#64748b'}
+                            strokeWidth={1.25}
+                            strokeDasharray="3,2"
+                            className="pointer-events-none"
+                          />
+                        )}
+                        <g
+                          transform={`translate(${labelOffset.x}, ${labelOffset.y})`}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            nodeMouseDownPosRef.current = { x: e.clientX, y: e.clientY };
+                            if (activeTool === 'select' && e.button === 0) {
+                              setDraggingNodeLabelId(nodeId);
+                            }
+                          }}
+                          className={activeTool === 'select' ? 'cursor-move' : 'cursor-pointer'}
+                        >
+                          <title>{`${nodeId} — Drag label to reposition`}</title>
+                          <g transform={rotation ? `rotate(${-rotation})` : undefined}>
+                            <rect
+                              x={-labelW / 2}
+                              y={-9}
+                              width={labelW}
+                              height={16}
+                              rx={3}
+                              fill="transparent"
+                            />
+                            <text
+                              x={0}
+                              y={3}
+                              textAnchor="middle"
+                              fill="#0f172a"
+                              stroke="#ffffff"
+                              strokeWidth={2.5}
+                              paintOrder="stroke"
+                              fontSize={10}
+                              fontWeight="bold"
+                              fontFamily="monospace"
+                            >
+                              {nodeId}
+                            </text>
+                          </g>
+                        </g>
+                      </>
+                    );
+                  })()}
                 </g>
               );
             })}

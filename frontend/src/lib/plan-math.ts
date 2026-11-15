@@ -323,6 +323,75 @@ export interface BranchBadgeInput {
   badgeH?: number;
   isVertical?: boolean;
   waypoints?: Point[];
+  badgeOffset?: Point;
+}
+
+/**
+ * Computes a branch badge layout using an explicit user-dragged offset from the
+ * polyline midpoint, drawing a dashed leader line + arrow when offset far enough.
+ */
+export function computeCustomOffsetBranchBadgeLayout(
+  posA: Point,
+  posB: Point,
+  badgeOffset: Point,
+  badgeW: number,
+  badgeH: number = 16,
+  isVertical: boolean = false,
+  waypoints?: Point[]
+): BranchBadgeLayout {
+  const allPoints = waypoints && waypoints.length > 0 ? [posA, ...waypoints, posB] : [posA, posB];
+  const { point: midPt } = getPolylineMidpoint(allPoints);
+  const badgeX = Math.round(midPt.x + badgeOffset.x);
+  const badgeY = Math.round(midPt.y + badgeOffset.y);
+  const dist = Math.hypot(badgeOffset.x, badgeOffset.y);
+
+  if (dist < 14) {
+    return {
+      isShortBranch: false,
+      badgeX,
+      badgeY,
+    };
+  }
+
+  const ux = badgeOffset.x / dist;
+  const uy = badgeOffset.y / dist;
+  const halfH = badgeH / 2;
+
+  const tipDist = isVertical ? 8 : 0;
+  const arrowTip = {
+    x: midPt.x + ux * tipDist,
+    y: midPt.y + uy * tipDist,
+  };
+
+  const arrowLen = 7;
+  const arrowHalfWidth = 3.5;
+  const baseX = arrowTip.x + ux * arrowLen;
+  const baseY = arrowTip.y + uy * arrowLen;
+
+  const px = -uy * arrowHalfWidth;
+  const py = ux * arrowHalfWidth;
+
+  const arrowWing1 = { x: baseX + px, y: baseY + py };
+  const arrowWing2 = { x: baseX - px, y: baseY - py };
+
+  const lineStart = {
+    x: badgeX - ux * halfH,
+    y: badgeY - uy * halfH,
+  };
+  const lineEnd = { x: baseX, y: baseY };
+
+  return {
+    isShortBranch: true,
+    badgeX,
+    badgeY,
+    leader: {
+      lineStart,
+      lineEnd,
+      arrowTip,
+      arrowWing1,
+      arrowWing2,
+    },
+  };
 }
 
 function computeBranchBadgeLayoutInternal(
@@ -557,6 +626,35 @@ export function calculateLevelBranchBadgeLayouts(
     const badgeH = branch.badgeH ?? 16;
     const isVertical = Boolean(branch.isVertical);
     const baseOffset = isVertical ? baseVerticalOffset : baseHorizontalOffset;
+
+    if (branch.badgeOffset) {
+      const customLayout = computeCustomOffsetBranchBadgeLayout(
+        branch.posA,
+        branch.posB,
+        branch.badgeOffset,
+        branch.badgeW,
+        badgeH,
+        isVertical,
+        branch.waypoints
+      );
+      const customScreen = intrinsicToScreen(
+        { x: customLayout.badgeX, y: customLayout.badgeY },
+        origin,
+        1,
+        rotation
+      );
+      placedBoxes.push({
+        cx: customScreen.x,
+        cy: customScreen.y,
+        w: branch.badgeW,
+        h: badgeH,
+      });
+      result[`${branch.branchId}-${idx}`] = customLayout;
+      if (!(branch.branchId in result)) {
+        result[branch.branchId] = customLayout;
+      }
+      return;
+    }
 
     const initial = computeBranchBadgeLayoutInternal(
       branch.posA,
