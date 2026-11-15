@@ -19,6 +19,8 @@ import {
   calculateLevelBranchBadgeLayouts,
   calculateZoomPan,
   groupLevelEquipmentDrops,
+  getLastLevelElevation,
+  mapPointBetweenLevels,
 } from '@/lib/plan-math';
 import {
   savePlanBlob,
@@ -369,6 +371,7 @@ export function FloorPlanViewer({
       }
       if (e.key === 'v' || e.key === 'V') setActiveTool('select');
       if (e.key === 'c' || e.key === 'C') setActiveTool('calibrate');
+      if (e.key === 'o' || e.key === 'O') setActiveTool('set_origin');
       if (e.key === 'n' || e.key === 'N') setActiveTool('add_node');
       if (e.key === 't' || e.key === 'T') setActiveTool('trace_branch');
       if (e.key === 'r' || e.key === 'R') handleRotateRef.current();
@@ -610,6 +613,11 @@ export function FloorPlanViewer({
     return incrementIdentifier(highestNode);
   }, [availableOptions]);
 
+  const defaultLevelElevation = useMemo(
+    () => getLastLevelElevation(project.node_positions, activeLevel),
+    [project.node_positions, activeLevel]
+  );
+
   // Snap target under cursor in trace mode
   const snappedNodeUnderMouse = useMemo(() => {
     if (activeTool !== 'trace_branch' || !project.node_positions) return null;
@@ -638,6 +646,12 @@ export function FloorPlanViewer({
         setCalibPoint2(intrinsic);
         setIsCalibrateModalOpen(true);
       }
+      return;
+    }
+
+    // Set Reference Origin tool click
+    if (e.button === 0 && activeTool === 'set_origin') {
+      handleSetReferenceOrigin(intrinsic);
       return;
     }
 
@@ -842,6 +856,7 @@ export function FloorPlanViewer({
     const updatedPlans: Record<string, LevelPlanMetadata> = {
       ...(project.floor_plans || {}),
       [activeLevel]: {
+        ...(currentLevelPlan || {}),
         level: activeLevel,
         fileName: currentLevelPlan?.fileName || 'floor_plan',
         pageNumber: currentLevelPlan?.pageNumber || 1,
@@ -882,16 +897,91 @@ export function FloorPlanViewer({
     setActiveTool('select');
   };
 
+  // Set shared Reference Origin (e.g. Grid A-1) for cross-level riser alignment
+  const handleSetReferenceOrigin = (pt: Point) => {
+    const origin = { x: Math.round(pt.x), y: Math.round(pt.y) };
+    const updatedPlans: Record<string, LevelPlanMetadata> = {
+      ...(project.floor_plans || {}),
+      [activeLevel]: {
+        ...(currentLevelPlan || {
+          level: activeLevel,
+          fileName: 'floor_plan',
+          pageNumber: 1,
+          pixelsPerMeter: 0,
+          knownDistanceM: 0,
+          imageWidth: drawingSize.width,
+          imageHeight: drawingSize.height,
+        }),
+        referenceOrigin: origin,
+      },
+    };
+
+    const updatedPositions: Record<string, NodeCanvasPosition> = {
+      ...(project.node_positions || {}),
+    };
+    const movedTargetNodes = new Set<string>();
+
+    project.branches.forEach((b) => {
+      if (b.branch_type !== 'vertical') return;
+      const posFrom = updatedPositions[b.node_from];
+      const posTo = updatedPositions[b.node_to];
+      if (!posFrom || !posTo || posFrom.level === posTo.level) return;
+      if (posFrom.level !== activeLevel && posTo.level !== activeLevel) return;
+
+      const sourcePlan = updatedPlans[posFrom.level];
+      const targetPlan = updatedPlans[posTo.level];
+      if (!sourcePlan?.referenceOrigin || !targetPlan?.referenceOrigin) return;
+
+      const aligned = mapPointBetweenLevels(posFrom, sourcePlan, targetPlan);
+      updatedPositions[b.node_to] = {
+        ...posTo,
+        x: aligned.x,
+        y: aligned.y,
+      };
+      movedTargetNodes.add(b.node_to);
+    });
+
+    const updatedBranches =
+      movedTargetNodes.size > 0
+        ? project.branches.map((b) => {
+            if (b.branch_type === 'vertical' || b.is_manual_length) return b;
+            if (!movedTargetNodes.has(b.node_from) && !movedTargetNodes.has(b.node_to)) {
+              return b;
+            }
+            const levelPpm = updatedPlans[b.level]?.pixelsPerMeter || 0;
+            if (levelPpm <= 0) return b;
+            const p1 = updatedPositions[b.node_from];
+            const p2 = updatedPositions[b.node_to];
+            if (!p1 || !p2) return b;
+            const points = [p1, ...(b.waypoints || []), p2];
+            return {
+              ...b,
+              length_m: calculatePolylineLength(points, levelPpm),
+            };
+          })
+        : project.branches;
+
+    onUpdateProject({
+      ...project,
+      floor_plans: updatedPlans,
+      node_positions: updatedPositions,
+      branches: updatedBranches,
+    });
+
+    setActiveTool('select');
+  };
+
   // Confirm Node Placement
   const handleConfirmNodePlacement = (nodeId: string, pt: Point, elevationM?: number) => {
     const updatedPositions: Record<string, NodeCanvasPosition> = {
       ...(project.node_positions || {}),
-      [nodeId]: {
-        x: Math.round(pt.x),
-        y: Math.round(pt.y),
-        level: activeLevel,
-        elevation_m: elevationM,
-      },
+    };
+    delete updatedPositions[nodeId];
+    updatedPositions[nodeId] = {
+      x: Math.round(pt.x),
+      y: Math.round(pt.y),
+      level: activeLevel,
+      elevation_m: elevationM,
     };
 
     onUpdateProject({
@@ -1641,6 +1731,43 @@ export function FloorPlanViewer({
               </g>
             )}
 
+            {/* Shared Reference Origin Marker (for cross-level riser alignment) */}
+            {currentLevelPlan?.referenceOrigin && (
+              <g
+                transform={`translate(${currentLevelPlan.referenceOrigin.x}, ${currentLevelPlan.referenceOrigin.y})`}
+                className="pointer-events-none"
+              >
+                <line x1={-16} y1={0} x2={16} y2={0} stroke="#d97706" strokeWidth={1.5} strokeDasharray="3,2" />
+                <line x1={0} y1={-16} x2={0} y2={16} stroke="#d97706" strokeWidth={1.5} strokeDasharray="3,2" />
+                <circle r={9} fill="none" stroke="#f59e0b" strokeWidth={1.75} />
+                <circle r={3} fill="#f59e0b" stroke="#ffffff" strokeWidth={1} />
+                <g transform={`translate(12, -12) rotate(${-rotation})`}>
+                  <rect
+                    x={0}
+                    y={-10}
+                    width={54}
+                    height={14}
+                    rx={3}
+                    fill="#78350f"
+                    fillOpacity={0.92}
+                    stroke="#f59e0b"
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={27}
+                    y={0}
+                    textAnchor="middle"
+                    fill="#fef3c7"
+                    fontSize={8.5}
+                    fontWeight="bold"
+                    fontFamily="monospace"
+                  >
+                    REF (0,0)
+                  </text>
+                </g>
+              </g>
+            )}
+
             {/* Rectangular Equipment Drop Callout Boxes (Multi-Drop Grouping) */}
             {levelDropGrouping.groups.map((grp) => {
               const halfW = grp.boxWidth / 2;
@@ -1959,6 +2086,11 @@ export function FloorPlanViewer({
                 : 'Click Point 2 to complete dimension reference line'}
             </span>
           )}
+          {activeTool === 'set_origin' && (
+            <span>
+              Click a common reference point (e.g. Grid A-1 or shaft corner) on this floor plan to align risers across levels
+            </span>
+          )}
           {activeTool === 'add_node' && (
             <span>Click anywhere on the floor plan drawing to place an equipment/junction node</span>
           )}
@@ -2020,6 +2152,7 @@ export function FloorPlanViewer({
         clickPoint={placementPoint}
         activeLevel={activeLevel}
         defaultNodeId={defaultNextNodeId}
+        defaultElevationM={defaultLevelElevation}
         availableOptions={availableOptions}
         alreadyPlacedNodes={alreadyPlacedNodes}
         onConfirm={handleConfirmNodePlacement}
@@ -2037,6 +2170,7 @@ export function FloorPlanViewer({
           defaultBranchId={getNextBranchId(project.branches, activeLevel)}
           availableOptions={availableOptions}
           nodePositions={project.node_positions}
+          floorPlans={project.floor_plans}
           existingDropNodes={
             levelDropGrouping.groups
               .find((g) => g.parentNodeId === riserSourceNode)

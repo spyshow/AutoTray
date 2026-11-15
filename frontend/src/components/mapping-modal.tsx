@@ -211,26 +211,71 @@ export function MappingModal({
   // Scan unique types for normalization
   const proceedToTypeNormalization = () => {
     const cData = getActiveCablesData();
-    const headers = getCablesHeaders();
-    const typeIdx = headers.indexOf(cableMappings.cableTypeCol);
+    const rawHeaders = cData?.[0] ? cData[0].map(h => String(h || '').trim()) : [];
+    const typeIdx = cableMappings.cableTypeCol ? rawHeaders.indexOf(cableMappings.cableTypeCol) : -1;
+    const coresIdx = cableMappings.cableCoresCol ? rawHeaders.indexOf(cableMappings.cableCoresCol) : -1;
+    const sizeIdx = cableMappings.cableSizeCol ? rawHeaders.indexOf(cableMappings.cableSizeCol) : -1;
+    const countIdx = cableMappings.cableCountCol ? rawHeaders.indexOf(cableMappings.cableCountCol) : -1;
 
     const typesSet = new Set<string>();
-    if (cData && typeIdx !== -1) {
+    const initialMap: Record<string, CableCategory> = {};
+
+    if (cData) {
       for (let r = 1; r < cData.length; r++) {
-        const val = cData[r]?.[typeIdx];
-        if (val !== undefined && String(val).trim() !== '') {
-          typesSet.add(String(val).trim());
+        const row = cData[r];
+        if (!row) continue;
+
+        let rowType = typeIdx !== -1 && row[typeIdx] !== undefined ? String(row[typeIdx]).trim() : '';
+
+        if (coresIdx !== -1 && sizeIdx !== -1) {
+          const cVal = row[coresIdx] !== undefined ? String(row[coresIdx]).trim() : '';
+          const sVal = row[sizeIdx] !== undefined
+            ? String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim()
+            : '';
+          if (cVal && sVal) {
+            rowType = `${cVal}x${sVal}`;
+          }
+        } else if (coresIdx !== -1 && sizeIdx === -1 && rowType) {
+          const cVal = row[coresIdx] !== undefined ? String(row[coresIdx]).trim() : '';
+          const sizeMatch = rowType.replace(/(\d+),(\d+)/g, '$1.$2').match(/^(\d+(?:\.\d+)?)\s*(?:mm²|sqmm|mm2)?$/i);
+          if (cVal && sizeMatch) {
+            rowType = `${cVal}x${sizeMatch[1]}`;
+          }
+        } else if (coresIdx === -1 && sizeIdx !== -1 && countIdx !== -1) {
+          const cVal = row[countIdx] !== undefined ? String(row[countIdx]).trim() : '';
+          const sVal = row[sizeIdx] !== undefined
+            ? String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim()
+            : '';
+          const cNum = parseInt(cVal, 10);
+          const sNum = parseFloat(sVal);
+          if (!isNaN(cNum) && cNum >= 1 && cNum <= 12 && !isNaN(sNum) && sNum > 0) {
+            rowType = `${cNum}x${sVal}`;
+          }
+        }
+
+        if (!rowType) continue;
+        typesSet.add(rowType);
+
+        const parsedCores = coresIdx !== -1 && row[coresIdx] !== undefined
+          ? parseInt(String(row[coresIdx]).trim(), 10)
+          : NaN;
+        const parsedSize = sizeIdx !== -1 && row[sizeIdx] !== undefined
+          ? parseFloat(String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim())
+          : NaN;
+
+        const forceControl =
+          (!isNaN(parsedCores) && parsedCores > 7) ||
+          (!isNaN(parsedSize) && parsedSize > 0 && parsedSize <= 1.5);
+
+        const guessed = forceControl ? 'control' : guessCableCategory(rowType);
+        if (!(rowType in initialMap) || guessed === 'control') {
+          initialMap[rowType] = guessed;
         }
       }
     }
 
     const typesArr = Array.from(typesSet);
     setUniqueRawTypes(typesArr);
-
-    const initialMap: Record<string, CableCategory> = {};
-    typesArr.forEach(t => {
-      initialMap[t] = guessCableCategory(t);
-    });
     setTypeCategoryMap(initialMap);
 
     setActiveStep('types');
@@ -662,7 +707,7 @@ export function MappingModal({
                       <div className="space-y-1">
                         <div className="flex items-center justify-between h-5 text-xs">
                           <label className="font-semibold text-slate-700">
-                            Source Node <span className="text-red-500">*</span>:
+                            Source (From) <span className="text-red-500">*</span>:
                           </label>
                           <span className="text-[10px] text-amber-600 font-medium">Required</span>
                         </div>
@@ -715,7 +760,7 @@ export function MappingModal({
                       <div className="space-y-1">
                         <div className="flex items-center justify-between h-5 text-xs">
                           <label className="font-semibold text-slate-700">
-                            Dest Node <span className="text-red-500">*</span>:
+                            Destination (To) <span className="text-red-500">*</span>:
                           </label>
                           <span className="text-[10px] text-amber-600 font-medium">Required</span>
                         </div>
@@ -894,7 +939,7 @@ export function MappingModal({
                         className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                       />
                       <span className="leading-relaxed">
-                        <strong>Enable Smart Node Normalization</strong>: Internal cabinet devices (<code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-700">+M-</code>, <code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-700">+F-</code>) automatically collapse to their parent Panel (<code className="font-bold text-blue-700">P181</code>). Field devices (<code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-700">+E-</code>) group by physical equipment drop point (<code className="font-bold text-blue-700">E-7E1</code>, <code className="font-bold text-blue-700">E-46E1</code>).
+                        <strong>Enable Smart Node Normalization</strong>: Internal cabinet devices (<code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-700">+M-</code>, <code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-700">+F-</code>) group to their parent Panel (<code className="font-bold text-blue-700">P181</code>). Field devices (<code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-700">+E-</code>) group by physical equipment drop point (<code className="font-bold text-blue-700">E-7E1</code>, <code className="font-bold text-blue-700">E-46E1</code>). Destination (To) strictly preserves your assigned Excel column.
                       </span>
                     </label>
                   </div>
@@ -1090,7 +1135,7 @@ export function MappingModal({
               <span className="font-semibold text-slate-800">Industrial Category Rules:</span>
               <ul className="list-disc pl-5 mt-1 space-y-0.5">
                 <li><strong>Power:</strong> Single-layer spacing (2 &times; OD) to ensure heat dissipation.</li>
-                <li><strong>Control / Signal:</strong> Multilayer area fill limited to {parameters?.control_fill_pct ?? 40}%.</li>
+                <li><strong>Control / Signal:</strong> Multilayer area fill limited to {parameters?.control_fill_pct ?? 40}% (cables &le; 1.5 mm&sup2; or with &gt; 7 wires default to Control / Signal).</li>
                 <li><strong>Data / Bus:</strong> Compartmentalized or area calculation with barrier segregation.</li>
               </ul>
             </div>
@@ -1119,7 +1164,7 @@ export function MappingModal({
                         <td className="p-2 font-medium text-slate-800">{rawType}</td>
                         <td className="p-2">
                           <select
-                            value={typeCategoryMap[rawType] || 'power'}
+                            value={typeCategoryMap[rawType] || guessCableCategory(rawType)}
                             onChange={e =>
                               setTypeCategoryMap({
                                 ...typeCategoryMap,

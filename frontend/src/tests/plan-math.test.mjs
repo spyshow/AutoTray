@@ -15,6 +15,8 @@ import {
   calculatePolylineLength,
   getPolylineMidpoint,
   groupLevelEquipmentDrops,
+  getLastLevelElevation,
+  mapPointBetweenLevels,
 } from '../lib/plan-math.ts';
 
 test('calculateDistance returns correct Euclidean distance', () => {
@@ -420,6 +422,97 @@ test('calculateLevelBranchBadgeLayouts alternates adjacent short horizontal bran
   const overlapsY = Math.abs(first.badgeY - second.badgeY) < badgeH;
   assert.equal(overlapsX && overlapsY, false, 'Adjacent badges must not overlap');
 });
+
+test('getLastLevelElevation returns undefined when no nodes or elevations exist on activeLevel', () => {
+  assert.equal(getLastLevelElevation(undefined, 'Level 1'), undefined);
+  assert.equal(
+    getLastLevelElevation(
+      {
+        N01: { level: 'Level 1' },
+        N02: { level: 'Level 2', elevation_m: 4.5 },
+        N03: { level: 'Level 1', elevation_m: Number.NaN },
+      },
+      'Level 1'
+    ),
+    undefined
+  );
+});
+
+test('getLastLevelElevation returns the elevation of the last node placed on activeLevel', () => {
+  const positions = {
+    N01: { level: 'Level 1', elevation_m: 3.2 },
+    N02: { level: 'Level 2', elevation_m: 7.5 },
+    N03: { level: 'Level 1', elevation_m: 3.8 },
+    N04: { level: 'Level 1' }, // no elevation entered on this node
+  };
+  assert.equal(getLastLevelElevation(positions, 'Level 1'), 3.8);
+  assert.equal(getLastLevelElevation(positions, 'Level 2'), 7.5);
+});
+
+test('getLastLevelElevation prefers primary tray nodes over equipment drop child nodes', () => {
+  const positions = {
+    N01: { level: 'Level 1', elevation_m: 3.6 },
+    DROP1: { level: 'Level 1', elevation_m: 1.2, parent_node_id: 'N01' },
+  };
+  assert.equal(getLastLevelElevation(positions, 'Level 1'), 3.6);
+
+  // Falls back to drop elevation if no primary node on activeLevel has an elevation
+  const dropOnlyPositions = {
+    N01: { level: 'Level 1' },
+    DROP1: { level: 'Level 1', elevation_m: 1.2, parent_node_id: 'N01' },
+  };
+  assert.equal(getLastLevelElevation(dropOnlyPositions, 'Level 1'), 1.2);
+});
+
+test('mapPointBetweenLevels falls back to raw source coordinates when referenceOrigin is missing', () => {
+  const src = { x: 420.4, y: 310.6 };
+  assert.deepEqual(
+    mapPointBetweenLevels(src, undefined, { referenceOrigin: { x: 100, y: 100 } }),
+    { x: 420, y: 311 }
+  );
+  assert.deepEqual(
+    mapPointBetweenLevels(src, { referenceOrigin: { x: 100, y: 100 } }, undefined),
+    { x: 420, y: 311 }
+  );
+});
+
+test('mapPointBetweenLevels aligns shifted PDF origins at equal scale', () => {
+  const sourcePlan = { referenceOrigin: { x: 100, y: 200 }, pixelsPerMeter: 50, rotation: 0 };
+  const targetPlan = { referenceOrigin: { x: 145, y: 170 }, pixelsPerMeter: 50, rotation: 0 };
+  const riserOnSource = { x: 350, y: 400 }; // (+250, +200) from Grid A-1
+
+  assert.deepEqual(mapPointBetweenLevels(riserOnSource, sourcePlan, targetPlan), {
+    x: 395,
+    y: 370,
+  });
+});
+
+test('mapPointBetweenLevels accounts for both origin shift and scale difference', () => {
+  const sourcePlan = { referenceOrigin: { x: 100, y: 100 }, pixelsPerMeter: 50, rotation: 0 };
+  const targetPlan = { referenceOrigin: { x: 200, y: 150 }, pixelsPerMeter: 100, rotation: 0 };
+  const riserOnSource = { x: 200, y: 150 }; // (+100px = 2m, +50px = 1m) from origin
+
+  // Target has 100 px/m (2x scale), so 2m = 200px, 1m = 100px from (200, 150)
+  assert.deepEqual(mapPointBetweenLevels(riserOnSource, sourcePlan, targetPlan), {
+    x: 400,
+    y: 250,
+  });
+});
+
+test('mapPointBetweenLevels accounts for drawing rotation difference across levels', () => {
+  // Source at 0° rotation, target rotated 90° clockwise (so screen-up vector aligns via rot1 - rot2 = -90°)
+  const sourcePlan = { referenceOrigin: { x: 100, y: 100 }, pixelsPerMeter: 50, rotation: 0 };
+  const targetPlan = { referenceOrigin: { x: 500, y: 500 }, pixelsPerMeter: 50, rotation: 90 };
+  const riserOnSource = { x: 200, y: 100 }; // (+100, 0) in source
+
+  // Rotated by -90°: (100, 0) -> (0, -100) in target intrinsic coordinates
+  assert.deepEqual(mapPointBetweenLevels(riserOnSource, sourcePlan, targetPlan), {
+    x: 500,
+    y: 400,
+  });
+});
+
+
 
 
 

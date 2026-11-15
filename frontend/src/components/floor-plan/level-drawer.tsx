@@ -219,7 +219,7 @@ export function LevelDrawer({
                           onOpenRiserModal(nodeId);
                         }}
                         className="p-1 text-purple-600 hover:bg-purple-50 rounded"
-                        title="Add Vertical Riser from this node"
+                        title="Add Vertical Riser / Drop from this node"
                       >
                         <ArrowUpCircle className="w-4 h-4" />
                       </button>

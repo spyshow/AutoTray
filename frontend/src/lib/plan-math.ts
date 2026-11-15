@@ -885,4 +885,80 @@ export function groupLevelEquipmentDrops(
   };
 }
 
+/**
+ * Returns the last entered elevation (in meters) for nodes placed on `activeLevel`.
+ * Prefers primary tray nodes (without `parent_node_id`) in insertion order, falling back
+ * to any node on `activeLevel` with a valid numeric `elevation_m`.
+ */
+export function getLastLevelElevation(
+  nodePositions:
+    | Record<string, { level: string; elevation_m?: number; parent_node_id?: string }>
+    | undefined,
+  activeLevel: string
+): number | undefined {
+  if (!nodePositions) return undefined;
+  let lastPrimaryElevation: number | undefined;
+  let lastAnyElevation: number | undefined;
+
+  for (const pos of Object.values(nodePositions)) {
+    if (pos.level !== activeLevel) continue;
+    if (typeof pos.elevation_m === 'number' && !Number.isNaN(pos.elevation_m)) {
+      lastAnyElevation = pos.elevation_m;
+      if (!pos.parent_node_id) {
+        lastPrimaryElevation = pos.elevation_m;
+      }
+    }
+  }
+
+  return lastPrimaryElevation ?? lastAnyElevation;
+}
+
+export interface LevelAlignmentMetadata {
+  referenceOrigin?: Point;
+  pixelsPerMeter?: number;
+  rotation?: number;
+}
+
+/**
+ * Maps a 2D point from `sourcePlan` to `targetPlan` using each level's `referenceOrigin`,
+ * `pixelsPerMeter` scale factor, and `rotation`.
+ * Falls back to raw `(sourcePoint.x, sourcePoint.y)` if either level lacks a `referenceOrigin`.
+ */
+export function mapPointBetweenLevels(
+  sourcePoint: Point,
+  sourcePlan?: LevelAlignmentMetadata,
+  targetPlan?: LevelAlignmentMetadata
+): Point {
+  if (!sourcePlan?.referenceOrigin || !targetPlan?.referenceOrigin) {
+    return {
+      x: Math.round(sourcePoint.x),
+      y: Math.round(sourcePoint.y),
+    };
+  }
+
+  const dx1 = sourcePoint.x - sourcePlan.referenceOrigin.x;
+  const dy1 = sourcePoint.y - sourcePlan.referenceOrigin.y;
+
+  const ppm1 = sourcePlan.pixelsPerMeter && sourcePlan.pixelsPerMeter > 0 ? sourcePlan.pixelsPerMeter : 0;
+  const ppm2 = targetPlan.pixelsPerMeter && targetPlan.pixelsPerMeter > 0 ? targetPlan.pixelsPerMeter : 0;
+  const scaleRatio = ppm1 > 0 && ppm2 > 0 ? ppm2 / ppm1 : 1;
+
+  const rot1 = sourcePlan.rotation || 0;
+  const rot2 = targetPlan.rotation || 0;
+  const deltaRotDeg = rot1 - rot2;
+  const rad = (deltaRotDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const rotatedDx = dx1 * cos - dy1 * sin;
+  const rotatedDy = dx1 * sin + dy1 * cos;
+
+  return {
+    x: Math.round(targetPlan.referenceOrigin.x + rotatedDx * scaleRatio),
+    y: Math.round(targetPlan.referenceOrigin.y + rotatedDy * scaleRatio),
+  };
+}
+
+
+
 

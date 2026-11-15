@@ -39,6 +39,56 @@ function guessCableCategory(rawType) {
 
   s = s.replace(/(\d+),(\d+)/g, '$1.$2');
 
+  const pairRegex = /(\d+)\s*[xX*×]\s*(\d+)\s*(?:[xX*×Gg]+|\s+)\s*([\d\.]+)/;
+  const mPair = s.match(pairRegex);
+  if (mPair) {
+    const groups = parseInt(mPair[1], 10);
+    const wiresPerGroup = parseInt(mPair[2], 10);
+    const totalWires = !isNaN(groups) && !isNaN(wiresPerGroup) ? groups * wiresPerGroup : groups;
+    const pairSize = parseFloat(mPair[3]);
+    if ((!isNaN(pairSize) && pairSize <= 1.5) || (!isNaN(totalWires) && totalWires > 7)) {
+      return 'control';
+    }
+    if (!isNaN(pairSize) && pairSize > 1.5) {
+      return 'power';
+    }
+    return 'control';
+  }
+
+  const coreSizeRegex =
+    /(?:^|[^\d.])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)(?!\s*(?:kv|v|hz|ma|a)\b)/i;
+  const mCore = s.match(coreSizeRegex);
+  if (mCore) {
+    const wires = parseInt(mCore[1], 10);
+    const size = parseFloat(mCore[2]);
+    if ((!isNaN(size) && size <= 1.5) || (!isNaN(wires) && wires > 7)) {
+      return 'control';
+    }
+    if (!isNaN(size) && size > 1.5) {
+      return 'power';
+    }
+    return 'control';
+  }
+
+  const singleAreaRegex = /(?:^|[^\d.])(\d+(?:\.\d+)?)\s*(?:mm2|sqmm|mm²|\bmm\b)/i;
+  const bareSizeRegex = /^\s*(\d+(?:\.\d+)?)\s*$/;
+  const mArea = s.match(singleAreaRegex) || s.match(bareSizeRegex);
+  if (mArea) {
+    const size = parseFloat(mArea[1]);
+    if (!isNaN(size) && size <= 1.5) {
+      return 'control';
+    }
+    if (!isNaN(size) && size > 1.5) {
+      return 'power';
+    }
+  }
+
+  const wireCountRegex = /(?:^|[^\d])(\d+)\s*(?:c|core|cores|wire|wires)\b/i;
+  const mWires = s.match(wireCountRegex);
+  if (mWires && parseInt(mWires[1], 10) > 7) {
+    return 'control';
+  }
+
   if (
     s.includes('data') ||
     s.includes('bus') ||
@@ -66,36 +116,6 @@ function guessCableCategory(rawType) {
     s.includes('1kv')
   ) {
     return 'power';
-  }
-
-  const pairRegex = /(\d+)\s*[xX*×]\s*(\d+)\s*(?:[xX*×Gg]+|\s+)\s*([\d\.]+)/;
-  const mPair = s.match(pairRegex);
-  if (mPair) {
-    const pairSize = parseFloat(mPair[3]);
-    if (!isNaN(pairSize) && pairSize > 1.5) {
-      return 'power';
-    }
-    return 'data';
-  }
-
-  const coreSizeRegex = /(?:^|[^\d])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)/i;
-  const mCore = s.match(coreSizeRegex);
-  if (mCore) {
-    const size = parseFloat(mCore[2]);
-    if (!isNaN(size) && size > 1.5) {
-      return 'power';
-    }
-    return 'control';
-  }
-
-  const singleAreaRegex = /(?:^|[^\d])(\d+(?:\.\d+)?)\s*(?:mm2|sqmm|mm²|\bmm\b)/i;
-  const mArea = s.match(singleAreaRegex);
-  if (mArea) {
-    const size = parseFloat(mArea[1]);
-    if (!isNaN(size) && size > 1.5) {
-      return 'power';
-    }
-    return 'control';
   }
 
   return 'control';
@@ -233,7 +253,7 @@ function mapRawDataToCables(
     // If IEC 81346 normalization is enabled (Method 2: internal +M- collapses to Panel, field +E- groups by drop point)
     if (options?.normalizeIecNodes) {
       src = normalizeIecNode(src, resolvedSrcPanel, options.groupByDropPoint ?? true);
-      dst = normalizeIecNode(dst, resolvedDstPanel, options.groupByDropPoint ?? true);
+      // Destination (To) strictly points to and preserves the exact value from the user's assigned Excel column (rawDst)
     }
 
     if (!resolvedSrcPanel && /^[A-Za-z0-9_-]+$/.test(src) && !/^(?:E|CBE)[\-_]/i.test(src)) {
@@ -250,6 +270,7 @@ function mapRawDataToCables(
     }
 
     let rawType = typeIdx !== -1 && row[typeIdx] !== undefined ? String(row[typeIdx]).trim() : '';
+    const rawTypeOriginal = rawType;
     // Normalize European decimal commas (e.g. "1,5mm²" -> "1.5mm²", "0,56mm²" -> "0.56mm²")
     rawType = rawType.replace(/(\d+),(\d+)/g, '$1.$2');
     let usedCountAsCores = false;
@@ -277,6 +298,7 @@ function mapRawDataToCables(
       }
     }
 
+    const rawTypeBeforeNorm = rawType;
     // Standardize via normalizeCableSpec (handles 2Xx1.5, 4Gx1.5, 4x2 0.56, 1,5mm², etc.)
     const normalizedSpec = normalizeCableSpec(rawType);
     if (normalizedSpec) {
@@ -287,7 +309,22 @@ function mapRawDataToCables(
       rawType = 'Control';
     }
 
-    const normalizedType = typeCategoryMap[rawType] || guessCableCategory(rawType);
+    const mappedCategory =
+      typeCategoryMap[rawTypeBeforeNorm] ||
+      typeCategoryMap[rawTypeOriginal] ||
+      typeCategoryMap[rawType];
+    let normalizedType = mappedCategory || guessCableCategory(rawType);
+    if (!mappedCategory) {
+      const parsedCores = coresIdx !== -1 && row[coresIdx] !== undefined
+        ? parseInt(String(row[coresIdx]).trim(), 10)
+        : NaN;
+      const parsedSize = sizeIdx !== -1 && row[sizeIdx] !== undefined
+        ? parseFloat(String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim())
+        : NaN;
+      if ((!isNaN(parsedCores) && parsedCores > 7) || (!isNaN(parsedSize) && parsedSize > 0 && parsedSize <= 1.5)) {
+        normalizedType = 'control';
+      }
+    }
 
     let od_mm = undefined;
     if (odIdx !== -1 && row[odIdx] !== undefined && String(row[odIdx]).trim() !== '') {
@@ -389,6 +426,7 @@ test('Cable Category Normalization covers industrial designations', () => {
   assert.equal(guessCableCategory('400V Feeder'), 'power');
   assert.equal(guessCableCategory('Motor Lead PWR'), 'power');
   assert.equal(guessCableCategory('High Voltage Feeder'), 'power');
+  assert.equal(guessCableCategory('Power 0.6/1kV'), 'power');
   assert.equal(guessCableCategory('PROFINET CAT6'), 'data');
   assert.equal(guessCableCategory('Modbus RS485'), 'data');
   assert.equal(guessCableCategory('Fiber Optic Multimode'), 'data');
@@ -396,7 +434,7 @@ test('Cable Category Normalization covers industrial designations', () => {
   assert.equal(guessCableCategory('4-20mA Pressure Sig'), 'control');
   assert.equal(guessCableCategory('24VDC Solenoid Control'), 'control');
 
-  // Conductor cross-section size > 1.5 mm² defaults to power
+  // Conductor cross-section size > 1.5 mm² and wire count <= 7 defaults to power
   assert.equal(guessCableCategory('1X 95mm²'), 'power');
   assert.equal(guessCableCategory('1G 50mm²'), 'power');
   assert.equal(guessCableCategory('1X 185mm²'), 'power');
@@ -404,18 +442,34 @@ test('Cable Category Normalization covers industrial designations', () => {
   assert.equal(guessCableCategory('5G 10mm²'), 'power');
   assert.equal(guessCableCategory('4x2.5'), 'power');
   assert.equal(guessCableCategory('3x4'), 'power');
+  assert.equal(guessCableCategory('7x2.5'), 'power');
   assert.equal(guessCableCategory('4x50'), 'power');
   assert.equal(guessCableCategory('1x240'), 'power');
   assert.equal(guessCableCategory('95mm²'), 'power');
 
-  // Conductor cross-section size <= 1.5 mm² defaults to control (or data for multi-pair)
+  // Conductor cross-section size <= 1.5 mm² defaults to control
   assert.equal(guessCableCategory('3G 1,5mm²'), 'control');
   assert.equal(guessCableCategory('5G 1,5mm²'), 'control');
   assert.equal(guessCableCategory('4G 1,5mm²'), 'control');
-  assert.equal(guessCableCategory('12x1.5'), 'control');
+  assert.equal(guessCableCategory('4x1.5'), 'control');
+  assert.equal(guessCableCategory('2Xx1.5'), 'control');
+  assert.equal(guessCableCategory('1.5mm²'), 'control');
+  assert.equal(guessCableCategory('1.5'), 'control');
+  assert.equal(guessCableCategory('0.75'), 'control');
   assert.equal(guessCableCategory('18Gx0,75 mm²'), 'control');
   assert.equal(guessCableCategory('2x0.5'), 'control');
-  assert.equal(guessCableCategory('4x2 0,56mm²'), 'data');
+  assert.equal(guessCableCategory('2x2x0.75'), 'control');
+  assert.equal(guessCableCategory('4x2 0,56mm²'), 'control');
+
+  // Wire count > 7 defaults to control / signal even when cross-section > 1.5 mm²
+  assert.equal(guessCableCategory('8x2.5'), 'control');
+  assert.equal(guessCableCategory('10x2.5'), 'control');
+  assert.equal(guessCableCategory('12G 2,5 mm²'), 'control');
+  assert.equal(guessCableCategory('14x2.5'), 'control');
+  assert.equal(guessCableCategory('19x2.5'), 'control');
+  assert.equal(guessCableCategory('24x1.5'), 'control');
+  assert.equal(guessCableCategory('12x1.5'), 'control');
+  assert.equal(guessCableCategory('10 cores'), 'control');
 });
 
 test('mapRawDataToCables populates default OD when OD column is unmapped', () => {
@@ -580,30 +634,34 @@ test('mapRawDataToCables correctly maps user Excel rows with IEC normalization a
   const cables = mapRawDataToCables(userRows, 0, mapping, {}, undefined, { normalizeIecNodes: true, groupByDropPoint: true });
   assert.equal(cables.length, 4);
 
-  // Row 52: P181 -> P181 (local panel wiring)
+  // Row 52: Destination (TO) strictly preserves assigned column '=P181+M-EX2', while dest_panel records parent panel
   assert.equal(cables[0].cable_tag, '=W16-52');
   assert.equal(cables[0].source_node, 'P181');
-  assert.equal(cables[0].dest_node, 'P181');
+  assert.equal(cables[0].dest_node, '=P181+M-EX2');
+  assert.equal(cables[0].dest_panel, 'P181');
   assert.equal(cables[0].cable_type, '12x1.5');
 
-  // Row 168: P181 -> E-7E1
+  // Row 168: Destination (TO) strictly preserves assigned column '=P181+E-7E1-7X1'
   assert.equal(cables[1].cable_tag, '=W16-168');
   assert.equal(cables[1].source_node, 'P181');
-  assert.equal(cables[1].dest_node, 'E-7E1');
+  assert.equal(cables[1].dest_node, '=P181+E-7E1-7X1');
+  assert.equal(cables[1].dest_panel, 'P181');
   assert.equal(cables[1].cable_type, '4x1.5');
   assert.equal(cables[1].od_mm, 10.3); // Resolved catalog OD!
 
-  // Row 169: P181 -> E-7E1 (grouped to same drop point, NO duplicate node!)
+  // Row 169: Destination (TO) strictly preserves assigned column '=P181+E-7E1-9X1'
   assert.equal(cables[2].cable_tag, '=W16-169');
   assert.equal(cables[2].source_node, 'P181');
-  assert.equal(cables[2].dest_node, 'E-7E1');
+  assert.equal(cables[2].dest_node, '=P181+E-7E1-9X1');
+  assert.equal(cables[2].dest_panel, 'P181');
   assert.equal(cables[2].cable_type, '4x1.5');
   assert.equal(cables[2].od_mm, 10.3);
 
   // Row with 0,56mm² comma decimal
   assert.equal(cables[3].cable_tag, '=W16-200');
   assert.equal(cables[3].source_node, 'P101');
-  assert.equal(cables[3].dest_node, 'E-46E1');
+  assert.equal(cables[3].dest_node, '=P101+E-46E1-RX2');
+  assert.equal(cables[3].dest_panel, 'P101');
   assert.equal(cables[3].cable_type, '4x2x0.56');
 });
 
@@ -733,27 +791,27 @@ test('mapRawDataToCables extracts source_panel and dest_panel from raw IEC tags 
 
   assert.equal(cables.length, 4);
 
-  // Row 1: P101 -> E-93D1
+  // Row 1: Source normalized to P101, Dest strictly preserves '=P101+E-93D1', Panel is P101
   assert.equal(cables[0].source_node, 'P101');
-  assert.equal(cables[0].dest_node, 'E-93D1');
+  assert.equal(cables[0].dest_node, '=P101+E-93D1');
   assert.equal(cables[0].source_panel, 'P101');
   assert.equal(cables[0].dest_panel, 'P101');
 
-  // Row 2: E-93D1 -> E-93P2
+  // Row 2: Source normalized to E-93D1, Dest strictly preserves '=P101+E-93P2'
   assert.equal(cables[1].source_node, 'E-93D1');
-  assert.equal(cables[1].dest_node, 'E-93P2');
+  assert.equal(cables[1].dest_node, '=P101+E-93P2');
   assert.equal(cables[1].source_panel, 'P101');
   assert.equal(cables[1].dest_panel, 'P101');
 
-  // Row 3: P301 -> E-50A1
+  // Row 3: Source normalized to P301, Dest strictly preserves '=P301+E-50A1-50D1'
   assert.equal(cables[2].source_node, 'P301');
-  assert.equal(cables[2].dest_node, 'E-50A1');
+  assert.equal(cables[2].dest_node, '=P301+E-50A1-50D1');
   assert.equal(cables[2].source_panel, 'P301');
   assert.equal(cables[2].dest_panel, 'P301');
 
-  // Row 4: P201 -> E-15 (extracted from =P201+ prefix)
+  // Row 4: Source normalized to P201, Dest strictly preserves '=P201+E-15', Panel extracted from prefix
   assert.equal(cables[3].source_node, 'P201');
-  assert.equal(cables[3].dest_node, 'E-15');
+  assert.equal(cables[3].dest_node, '=P201+E-15');
   assert.equal(cables[3].source_panel, 'P201');
   assert.equal(cables[3].dest_panel, 'P201');
 });
@@ -883,6 +941,107 @@ test('mapRawDataToBranches respects explicit mounting column overrides while def
   assert.equal(branches[1].mounting_type, 'ceiling_trapeze');
   assert.equal(branches[2].mounting_type, 'wall_cantilever');
 });
+
+test('in the cable schedule, Destination (To) strictly points to the excel column assigned when uploading a file', () => {
+  // Scenario 1: Sheet with headers ['Tag', 'Source (From)', 'Destination (To)', 'Destination Panel', 'Type']
+  const headers = ['Tag', 'Source (From)', 'Destination (To)', 'Destination Panel', 'Type'];
+  const nonPanel = headers.filter(h => !h.toLowerCase().includes('panel'));
+  const detectedDest = findBestHeaderMatch(nonPanel, [
+    'destination (to)',
+    'destination (target / to)',
+    'dest node',
+    'destination node',
+    'to node',
+    'destination',
+    'target',
+    'equipment',
+    'to',
+    'end node',
+    'dst',
+  ]);
+  assert.equal(detectedDest, 'Destination (To)');
+
+  const rows = [
+    ['Tag', 'Source (From)', 'Destination (To)', 'Destination Panel', 'Type'],
+    ['CBL-01', 'MCC_01', 'EXHAUST_FAN_EF1', 'MCC_01', 'Power'],
+    ['CBL-02', 'MCC_01', 'PUMP_P101_M', 'MCC_01', 'Power'],
+    ['CBL-03', 'PLC_RACK', '=P181+M-EX2', 'P181', 'Control'],
+    ['CBL-04', 'PLC_RACK', 'DROP_BOX_J14', '', 'Control'],
+  ];
+
+  const mapping = {
+    cableTagCol: 'Tag',
+    cableSourceCol: 'Source (From)',
+    cableDestCol: 'Destination (To)',
+    cableDestPanelCol: 'Destination Panel',
+    cableTypeCol: 'Type',
+  };
+
+  const cables = mapRawDataToCables(rows, 0, mapping, {}, undefined, { normalizeIecNodes: true, groupByDropPoint: true });
+  assert.equal(cables.length, 4);
+
+  // Each cable's dest_node must strictly match the value from the assigned 'Destination (To)' column
+  assert.equal(cables[0].dest_node, 'EXHAUST_FAN_EF1');
+  assert.equal(cables[1].dest_node, 'PUMP_P101_M');
+  assert.equal(cables[2].dest_node, '=P181+M-EX2'); // Not collapsed to P181!
+  assert.equal(cables[2].dest_panel, 'P181');       // Panel preserved separately
+  assert.equal(cables[3].dest_node, 'DROP_BOX_J14');
+
+  // Scenario 2: User assigns a custom column like 'Target Machine' to Destination (To)
+  const customRows = [
+    ['Cable ID', 'From Station', 'Target Machine', 'Dest Panel', 'Spec'],
+    ['W_01', 'STA_A', 'ROBOT_ARM_6', 'PANEL_R', '4x2.5'],
+    ['W_02', 'STA_A', 'CONVEYOR_CV2', 'PANEL_R', '4x1.5'],
+  ];
+
+  const customMapping = {
+    cableTagCol: 'Cable ID',
+    cableSourceCol: 'From Station',
+    cableDestCol: 'Target Machine',
+    cableDestPanelCol: 'Dest Panel',
+    cableTypeCol: 'Spec',
+  };
+
+  const customCables = mapRawDataToCables(customRows, 0, customMapping);
+  assert.equal(customCables.length, 2);
+  assert.equal(customCables[0].dest_node, 'ROBOT_ARM_6');
+  assert.equal(customCables[1].dest_node, 'CONVEYOR_CV2');
+});
+
+test('mapRawDataToCables defaults <= 1.5 mm² and > 7 wires to control / signal and preserves explicit typeCategoryMap overrides', () => {
+  const rows = [
+    ['Tag', 'From', 'To', 'Cores', 'Size', 'Spec'],
+    ['C_01', 'P101', 'M1', '12', '2.5', ''],
+    ['C_02', 'P101', 'M2', '4', '1.5', ''],
+    ['C_03', 'P101', 'M3', '4', '2.5', ''],
+    ['C_04', 'P101', 'M4', '', '', '8x2.5 mm²'],
+    ['C_05', 'P101', 'M5', '', '', '4Gx1,5 mm²'],
+  ];
+
+  const mapping = {
+    cableTagCol: 'Tag',
+    cableSourceCol: 'From',
+    cableDestCol: 'To',
+    cableCoresCol: 'Cores',
+    cableSizeCol: 'Size',
+    cableTypeCol: 'Spec',
+  };
+
+  // Without overrides: C_01 (12 > 7 wires), C_02 (1.5 <= 1.5), C_04 (8 > 7 wires), C_05 (1.5 <= 1.5) -> control; C_03 (4x2.5) -> power
+  const cables = mapRawDataToCables(rows, 0, mapping);
+  assert.equal(cables[0].category, 'control');
+  assert.equal(cables[1].category, 'control');
+  assert.equal(cables[2].category, 'power');
+  assert.equal(cables[3].category, 'control');
+  assert.equal(cables[4].category, 'control');
+
+  // With user override keyed by raw Excel string
+  const overridden = mapRawDataToCables(rows, 0, mapping, {
+    '8x2.5 mm²': 'power',
+  });
+  assert.equal(overridden[3].category, 'power');
+});
+
 
 
 

@@ -239,4 +239,16 @@ Tabs will be reordered to place **1. Cables Schedule** first, so equipment nodes
   - Run `npm --prefix frontend test` (all unit tests pass).
   - Run `npm --prefix frontend run build` (clean production build with 0 TypeScript/lint errors).
 
+---
+
+### Phase 14: Default $\le 1.5\text{ mm}^2$ or $> 7$ Wire Cables to Control / Signal in Type Normalization
+- **Goal:**
+  1. In `guessCableCategory` and `mapRawDataToCables` (`frontend/src/lib/excel.ts`), default any cable with conductor cross-section $\le 1.5\text{ mm}^2$ or wire/core count $> 7$ to `control` (`Control / Signal`).
+  2. In `MappingModal` (`frontend/src/components/mapping-modal.tsx`), update `proceedToTypeNormalization` and Step 4 (`Type Normalization`) so scanned types—whether from `cableTypeCol` or combined `cableCoresCol` / `cableSizeCol` columns—default to `Control / Signal` when conductor size $\le 1.5\text{ mm}^2$ or wire count $> 7$.
+- **Proof of Correctness:**
+  - Unit tests in `frontend/src/tests/excel.test.mjs` verifying `<= 1.5 mm²`, `> 7 wires`, `<= 7 wires & > 1.5 mm²`, and separate Cores/Size column handling.
+  - Run `npm --prefix frontend test` (all unit tests pass).
+  - Run `npm --prefix frontend run build` (clean production build with 0 TypeScript/lint errors).
+
+
 

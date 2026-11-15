@@ -17,10 +17,11 @@ import {
   AlertCircle,
   CheckCircle2,
   RotateCw,
+  Crosshair,
 } from 'lucide-react';
 import { LevelPlanMetadata } from '@/lib/types';
 
-export type FloorPlanTool = 'select' | 'calibrate' | 'add_node' | 'trace_branch';
+export type FloorPlanTool = 'select' | 'calibrate' | 'set_origin' | 'add_node' | 'trace_branch';
 
 interface FloorPlanToolbarProps {
   activeLevel: string;
@@ -66,6 +67,7 @@ export function FloorPlanToolbar({
   onToggleDrawer,
 }: FloorPlanToolbarProps) {
   const isCalibrated = Boolean(planMetadata?.pixelsPerMeter && planMetadata.pixelsPerMeter > 0);
+  const hasOrigin = Boolean(planMetadata?.referenceOrigin);
 
   return (
     <div className="bg-white border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
@@ -145,6 +147,27 @@ export function FloorPlanToolbar({
         >
           <Ruler className="w-3.5 h-3.5 text-indigo-600" />
           <span>Calibrate (C)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectTool('set_origin')}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+            activeTool === 'set_origin'
+              ? 'bg-white shadow text-amber-700 font-semibold'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+          }`}
+          title={
+            hasOrigin
+              ? `Reference Origin set at (${planMetadata!.referenceOrigin!.x}, ${planMetadata!.referenceOrigin!.y} px) — Click to reposition (O)`
+              : 'Set Reference Origin (e.g. Grid A-1) to align risers across levels (O)'
+          }
+        >
+          <Crosshair className="w-3.5 h-3.5 text-amber-600" />
+          <span>Set Origin (O)</span>
+          {hasOrigin && (
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Origin locked for this level" />
+          )}
         </button>
 
         <button

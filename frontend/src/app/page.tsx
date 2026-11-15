@@ -52,7 +52,6 @@ import {
   AlertTriangle,
   Sliders,
   Package,
-  Settings,
   MapPin,
 } from 'lucide-react';
 
@@ -625,18 +624,6 @@ export default function AutoTrayRouterPage() {
               >
                 <Package className="h-3.5 w-3.5 text-amber-600" />
                 7. Bill of Materials (BOM)
-              </TabsTrigger>
-            </TabsList>
-
-            {/* Dedicated Settings Tab */}
-            <TabsList className="bg-white border border-slate-200 shadow-sm p-1 h-auto flex-shrink-0">
-              <TabsTrigger
-                value="settings"
-                className="text-xs gap-1.5 font-semibold data-[state=active]:bg-slate-100 data-[state=active]:text-slate-900"
-                title="Configure sizing parameters, rules, and handbook catalog"
-              >
-                <Settings className="h-3.5 w-3.5 text-slate-600" />
-                Settings
               </TabsTrigger>
             </TabsList>
           </div>

@@ -317,6 +317,7 @@ export interface LevelPlanMetadata {
   imageWidth: number;
   imageHeight: number;
   rotation?: number; // 0, 90, 180, 270 degrees clockwise
+  referenceOrigin?: { x: number; y: number }; // Common structural origin (e.g. Grid A-1) for cross-level riser alignment
 }
 
 export interface NodeCanvasPosition {
@@ -324,6 +325,7 @@ export interface NodeCanvasPosition {
   y: number; // intrinsic drawing pixels
   level: string;
   elevation_m?: number;
+  parent_node_id?: string; // Parent tray node ID when this node is a grouped equipment drop
 }
 
 export interface Project {

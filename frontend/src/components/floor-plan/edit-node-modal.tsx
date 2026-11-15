@@ -20,8 +20,11 @@ import {
   Layers,
   GitBranch,
   Cable as CableIcon,
+  Plus,
+  X,
 } from 'lucide-react';
 import { NodeCanvasPosition, Branch, Cable } from '@/lib/types';
+import { EquipmentDropItem } from '@/lib/plan-math';
 
 interface EditNodeModalProps {
   isOpen: boolean;
@@ -32,6 +35,8 @@ interface EditNodeModalProps {
   connectedBranches: Branch[];
   connectedCables: Cable[];
   existingNodeIds: Set<string>;
+  equipmentDrops?: EquipmentDropItem[];
+  onRemoveEquipmentDrop?: (dropNodeId: string) => void;
   onSave: (payload: {
     oldId: string;
     newId: string;
@@ -51,6 +56,8 @@ export function EditNodeModal({
   connectedBranches,
   connectedCables,
   existingNodeIds,
+  equipmentDrops = [],
+  onRemoveEquipmentDrop,
   onSave,
   onAddRiser,
   onDeleteNode,
@@ -192,6 +199,55 @@ export function EditNodeModal({
                 {connectedCables.length} cable route{connectedCables.length !== 1 ? 's' : ''} terminating at this node
               </span>
             </div>
+
+            {/* Attached Equipment Drops (Rectangular Callout Box) */}
+            <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-pink-700 text-[11px]">
+                  Equipment Drops ({equipmentDrops.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onAddRiser(nodeId);
+                  }}
+                  className="text-[11px] font-medium text-pink-600 hover:text-pink-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add Drop(s)
+                </button>
+              </div>
+              {equipmentDrops.length === 0 ? (
+                <div className="text-[11px] text-slate-400 italic">
+                  No equipment drops attached. Click &apos;Add Drop(s)&apos; to group multiple drop endpoints in a rectangle.
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {equipmentDrops.map((drop) => (
+                    <span
+                      key={drop.nodeId}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-pink-50 border border-pink-300 text-pink-900 font-mono text-[11px] font-medium"
+                    >
+                      <span>{drop.nodeId}</span>
+                      {drop.lengthM !== undefined && (
+                        <span className="text-[10px] text-pink-600">({drop.lengthM}m)</span>
+                      )}
+                      {onRemoveEquipmentDrop && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveEquipmentDrop(drop.nodeId)}
+                          className="text-pink-500 hover:text-red-600 ml-0.5 cursor-pointer"
+                          title={`Remove drop ${drop.nodeId}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {errorMsg && (
@@ -211,11 +267,11 @@ export function EditNodeModal({
                   onClose();
                   onAddRiser(nodeId);
                 }}
-                className="text-xs text-purple-700 border-purple-200 hover:bg-purple-50 h-8 flex items-center gap-1"
-                title="Add vertical riser from this node"
+                className="text-xs text-purple-700 border-purple-200 hover:bg-purple-50 h-8 flex items-center gap-1 cursor-pointer"
+                title="Add vertical riser or equipment drop from this node"
               >
                 <ArrowUpCircle className="w-3.5 h-3.5" />
-                Add Riser
+                Add Riser / Drop
               </Button>
               <Button
                 type="button"

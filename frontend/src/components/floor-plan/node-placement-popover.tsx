@@ -20,6 +20,7 @@ interface NodePlacementPopoverProps {
   clickPoint: Point | null;
   activeLevel: string;
   defaultNodeId: string;
+  defaultElevationM?: number;
   availableOptions: string[];
   alreadyPlacedNodes: Set<string>;
   onConfirm: (nodeId: string, point: Point, elevationM?: number) => void;
@@ -31,6 +32,7 @@ export function NodePlacementPopover({
   clickPoint,
   activeLevel,
   defaultNodeId,
+  defaultElevationM,
   availableOptions,
   alreadyPlacedNodes,
   onConfirm,
@@ -44,10 +46,14 @@ export function NodePlacementPopover({
     if (isOpen) {
       setNodeIdInput(defaultNodeId);
       setFilterQuery('');
-      setElevationInput('');
+      setElevationInput(
+        defaultElevationM !== undefined && !Number.isNaN(defaultElevationM)
+          ? String(defaultElevationM)
+          : ''
+      );
       setTimeout(() => inputRef.current?.focus(), 50);
     }
-  }, [isOpen, defaultNodeId]);
+  }, [isOpen, defaultNodeId, defaultElevationM]);
 
   const filteredOptions = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
