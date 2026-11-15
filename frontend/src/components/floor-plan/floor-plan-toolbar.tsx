@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   RotateCw,
   Crosshair,
+  ArrowUpDown,
 } from 'lucide-react';
 import { LevelPlanMetadata } from '@/lib/types';
 
@@ -28,6 +29,7 @@ interface FloorPlanToolbarProps {
   allLevels: string[];
   onSelectLevel: (level: string) => void;
   onAddLevel: () => void;
+  onOpenManageLevels: () => void;
   planMetadata: LevelPlanMetadata | undefined;
   activeTool: FloorPlanTool;
   onSelectTool: (tool: FloorPlanTool) => void;
@@ -50,6 +52,7 @@ export function FloorPlanToolbar({
   allLevels,
   onSelectLevel,
   onAddLevel,
+  onOpenManageLevels,
   planMetadata,
   activeTool,
   onSelectTool,
@@ -80,6 +83,8 @@ export function FloorPlanToolbar({
             onChange={(e) => {
               if (e.target.value === '__add_new__') {
                 onAddLevel();
+              } else if (e.target.value === '__manage_levels__') {
+                onOpenManageLevels();
               } else {
                 onSelectLevel(e.target.value);
               }
@@ -91,8 +96,17 @@ export function FloorPlanToolbar({
                 {lvl}
               </option>
             ))}
+            <option value="__manage_levels__">⚙ Rename / Reorder Levels...</option>
             <option value="__add_new__">+ Add New Level...</option>
           </select>
+          <button
+            type="button"
+            onClick={onOpenManageLevels}
+            className="p-1 rounded hover:bg-slate-200/70 text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+            title="Rename or reorder levels"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         <Button
@@ -102,7 +116,7 @@ export function FloorPlanToolbar({
           className="text-xs h-8 flex items-center gap-1.5 text-slate-700 hover:text-slate-900 border-slate-200 hover:border-slate-300"
         >
           <Upload className="w-3.5 h-3.5 text-blue-600" />
-          {planMetadata ? 'Change Plan' : 'Upload Floor Plan'}
+          {planMetadata?.fileName ? 'Change Plan' : 'Upload Floor Plan'}
         </Button>
 
         {isPdf && (

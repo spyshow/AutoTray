@@ -17,6 +17,8 @@ import {
   groupLevelEquipmentDrops,
   getLastLevelElevation,
   mapPointBetweenLevels,
+  getOrderedLevels,
+  applyLevelOrderAndRenames,
 } from '../lib/plan-math.ts';
 
 test('calculateDistance returns correct Euclidean distance', () => {
@@ -511,6 +513,83 @@ test('mapPointBetweenLevels accounts for drawing rotation difference across leve
     y: 400,
   });
 });
+
+test('getOrderedLevels respects explicit order in floorPlans and falls back to natural sort', () => {
+  const levels = getOrderedLevels(
+    [{ level: 'Level 2' }, { level: 'Level 10' }, { level: 'Level 1' }],
+    {
+      'Level 10': { order: 0 },
+      'Level 1': { order: 1 },
+    },
+    {
+      N01: { level: 'Roof' },
+    }
+  );
+
+  // Ordered items first (0: Level 10, 1: Level 1), then unordered items sorted naturally (Level 2, Roof)
+  assert.deepEqual(levels, ['Level 10', 'Level 1', 'Level 2', 'Roof']);
+});
+
+test('applyLevelOrderAndRenames reorders levels and cascades renames across branches, nodes, plans, and activeLevel', () => {
+  const result = applyLevelOrderAndRenames({
+    orderedItems: [
+      { oldName: 'Level 2', newName: 'First Floor' },
+      { oldName: 'Level 1', newName: 'Ground Floor' },
+      { oldName: '', newName: 'Roof' },
+    ],
+    branches: [
+      { branch_id: 'B1', level: 'Level 1' },
+      { branch_id: 'B2', level: 'Level 2' },
+    ],
+    floorPlans: {
+      'Level 1': {
+        level: 'Level 1',
+        fileName: 'gnd.pdf',
+        pageNumber: 1,
+        pixelsPerMeter: 50,
+        knownDistanceM: 5,
+        imageWidth: 1000,
+        imageHeight: 800,
+      },
+      'Level 2': {
+        level: 'Level 2',
+        fileName: 'lvl2.pdf',
+        pageNumber: 2,
+        pixelsPerMeter: 60,
+        knownDistanceM: 5,
+        imageWidth: 1000,
+        imageHeight: 800,
+      },
+    },
+    nodePositions: {
+      N01: { level: 'Level 1' },
+      N02: { level: 'Level 2' },
+    },
+    activeLevel: 'Level 1',
+  });
+
+  assert.deepEqual(
+    result.branches.map((b) => b.level),
+    ['Ground Floor', 'First Floor']
+  );
+  assert.equal(result.nodePositions.N01.level, 'Ground Floor');
+  assert.equal(result.nodePositions.N02.level, 'First Floor');
+  assert.equal(result.activeLevel, 'Ground Floor');
+  assert.deepEqual(result.renamedPairs, [
+    { oldName: 'Level 2', newName: 'First Floor' },
+    { oldName: 'Level 1', newName: 'Ground Floor' },
+  ]);
+  assert.equal(result.floorPlans['First Floor'].order, 0);
+  assert.equal(result.floorPlans['First Floor'].fileName, 'lvl2.pdf');
+  assert.equal(result.floorPlans['Ground Floor'].order, 1);
+  assert.equal(result.floorPlans['Ground Floor'].fileName, 'gnd.pdf');
+  assert.equal(result.floorPlans['Roof'].order, 2);
+  assert.equal(result.floorPlans['Roof'].fileName, '');
+
+  const sortedAfter = getOrderedLevels(result.branches, result.floorPlans, result.nodePositions);
+  assert.deepEqual(sortedAfter, ['First Floor', 'Ground Floor', 'Roof']);
+});
+
 
 
 

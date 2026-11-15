@@ -318,6 +318,7 @@ export interface LevelPlanMetadata {
   imageHeight: number;
   rotation?: number; // 0, 90, 180, 270 degrees clockwise
   referenceOrigin?: { x: number; y: number }; // Common structural origin (e.g. Grid A-1) for cross-level riser alignment
+  order?: number; // Custom display order in level select menu
 }
 
 export interface NodeCanvasPosition {

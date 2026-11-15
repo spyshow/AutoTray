@@ -959,6 +959,155 @@ export function mapPointBetweenLevels(
   };
 }
 
+/**
+ * Returns all unique levels across branches, floorPlans, and nodePositions,
+ * sorted by explicit `floorPlans[level].order` (ascending) first, then natural alphanumeric order.
+ */
+export function getOrderedLevels(
+  branches: Array<{ level?: string }> = [],
+  floorPlans?: Record<string, { order?: number }>,
+  nodePositions?: Record<string, { level?: string }>
+): string[] {
+  const set = new Set<string>();
+  if (floorPlans) {
+    Object.keys(floorPlans).forEach((l) => {
+      if (l?.trim()) set.add(l.trim());
+    });
+  }
+  branches.forEach((b) => {
+    if (b.level?.trim()) set.add(b.level.trim());
+  });
+  if (nodePositions) {
+    Object.values(nodePositions).forEach((p) => {
+      if (p.level?.trim()) set.add(p.level.trim());
+    });
+  }
+  if (set.size === 0) set.add('Level 1');
+
+  return Array.from(set).sort((a, b) => {
+    const orderA = floorPlans?.[a]?.order;
+    const orderB = floorPlans?.[b]?.order;
+    const hasOrderA = typeof orderA === 'number' && !Number.isNaN(orderA);
+    const hasOrderB = typeof orderB === 'number' && !Number.isNaN(orderB);
+
+    if (hasOrderA && hasOrderB && orderA !== orderB) {
+      return orderA - orderB;
+    }
+    if (hasOrderA !== hasOrderB) {
+      return hasOrderA ? -1 : 1;
+    }
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  });
+}
+
+export interface ManagedLevelItem {
+  oldName: string;
+  newName: string;
+}
+
+/**
+ * Applies level renames and custom select-menu ordering across branches, floor_plans,
+ * node_positions, and activeLevel.
+ */
+export function applyLevelOrderAndRenames<
+  TBranch extends { level: string },
+  TPlan extends {
+    level: string;
+    fileName: string;
+    pageNumber: number;
+    pixelsPerMeter: number;
+    knownDistanceM: number;
+    imageWidth: number;
+    imageHeight: number;
+    order?: number;
+  },
+  TNodePos extends { level: string }
+>(params: {
+  orderedItems: ManagedLevelItem[];
+  branches: TBranch[];
+  floorPlans?: Record<string, TPlan>;
+  nodePositions?: Record<string, TNodePos>;
+  activeLevel: string;
+}): {
+  branches: TBranch[];
+  floorPlans: Record<string, TPlan>;
+  nodePositions: Record<string, TNodePos>;
+  activeLevel: string;
+  renamedPairs: Array<{ oldName: string; newName: string }>;
+} {
+  const { orderedItems, branches, floorPlans = {}, nodePositions = {}, activeLevel } = params;
+  const renameMap = new Map<string, string>();
+  const renamedPairs: Array<{ oldName: string; newName: string }> = [];
+
+  orderedItems.forEach((item) => {
+    const cleanOld = item.oldName.trim();
+    const cleanNew = item.newName.trim();
+    if (!cleanNew) return;
+    if (cleanOld) {
+      renameMap.set(cleanOld, cleanNew);
+      if (cleanOld !== cleanNew) {
+        renamedPairs.push({ oldName: cleanOld, newName: cleanNew });
+      }
+    }
+  });
+
+  const updatedBranches = branches.map((b) => {
+    const trimmed = b.level?.trim() || '';
+    const mapped = renameMap.get(trimmed);
+    if (mapped && mapped !== b.level) {
+      return { ...b, level: mapped };
+    }
+    return b;
+  });
+
+  const updatedNodePositions: Record<string, TNodePos> = {};
+  for (const [nodeId, pos] of Object.entries(nodePositions)) {
+    const mapped = renameMap.get(pos.level?.trim() || '');
+    updatedNodePositions[nodeId] = mapped && mapped !== pos.level ? { ...pos, level: mapped } : pos;
+  }
+
+  const updatedFloorPlans: Record<string, TPlan> = {};
+  orderedItems.forEach((item, index) => {
+    const cleanOld = item.oldName.trim();
+    const cleanNew = item.newName.trim();
+    if (!cleanNew) return;
+
+    const existingPlan = (cleanOld ? floorPlans[cleanOld] : undefined) || floorPlans[cleanNew];
+    if (existingPlan) {
+      updatedFloorPlans[cleanNew] = {
+        ...existingPlan,
+        level: cleanNew,
+        order: index,
+      };
+    } else {
+      updatedFloorPlans[cleanNew] = {
+        level: cleanNew,
+        fileName: '',
+        pageNumber: 1,
+        pixelsPerMeter: 0,
+        knownDistanceM: 0,
+        imageWidth: 2000,
+        imageHeight: 1500,
+        order: index,
+      } as TPlan;
+    }
+  });
+
+  const nextActiveLevel =
+    renameMap.get(activeLevel.trim()) ||
+    orderedItems[0]?.newName.trim() ||
+    activeLevel;
+
+  return {
+    branches: updatedBranches,
+    floorPlans: updatedFloorPlans,
+    nodePositions: updatedNodePositions,
+    activeLevel: nextActiveLevel,
+    renamedPairs,
+  };
+}
+
+
 
 
 

@@ -21,11 +21,15 @@ import {
   groupLevelEquipmentDrops,
   getLastLevelElevation,
   mapPointBetweenLevels,
+  getOrderedLevels,
+  applyLevelOrderAndRenames,
+  ManagedLevelItem,
 } from '@/lib/plan-math';
 import {
   savePlanBlob,
   getPlanBlob,
   deletePlanBlob,
+  renamePlanBlob,
 } from '@/lib/plan-storage';
 import { renderPdfPageToCanvas, getPdfPageDimensions } from '@/lib/pdf-loader';
 import { incrementIdentifier, getNextBranchId, formatBranchCanvasLabel } from '@/lib/utils';
@@ -36,6 +40,7 @@ import { RiserModal } from './riser-modal';
 import { EditNodeModal } from './edit-node-modal';
 import { PdfPagePickerModal } from './pdf-page-picker-modal';
 import { LevelDrawer } from './level-drawer';
+import { ManageLevelsModal } from './manage-levels-modal';
 import {
   Dialog,
   DialogContent,
@@ -62,16 +67,8 @@ export function FloorPlanViewer({
 }: FloorPlanViewerProps) {
   // Active level state
   const allLevels = useMemo(() => {
-    const set = new Set<string>();
-    project.branches.forEach((b) => {
-      if (b.level?.trim()) set.add(b.level.trim());
-    });
-    if (project.floor_plans) {
-      Object.keys(project.floor_plans).forEach((l) => set.add(l));
-    }
-    if (set.size === 0) set.add('Level 1');
-    return Array.from(set).sort();
-  }, [project.branches, project.floor_plans]);
+    return getOrderedLevels(project.branches, project.floor_plans, project.node_positions);
+  }, [project.branches, project.floor_plans, project.node_positions]);
 
   const [internalLevel, setInternalLevel] = useState<string>(allLevels[0] || 'Level 1');
   const activeLevel = propActiveLevel || internalLevel;
@@ -178,6 +175,9 @@ export function FloorPlanViewer({
 
   // PDF Page Picker state
   const [isPagePickerOpen, setIsPagePickerOpen] = useState(false);
+
+  // Manage Levels modal state
+  const [isManageLevelsOpen, setIsManageLevelsOpen] = useState(false);
 
   // Drawer & selection state
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -433,6 +433,7 @@ export function FloorPlanViewer({
           knownDistanceM: currentLevelPlan?.knownDistanceM || 0,
           imageWidth: dims.width,
           imageHeight: dims.height,
+          order: currentLevelPlan?.order,
         },
       };
 
@@ -1264,6 +1265,35 @@ export function FloorPlanViewer({
     }
   };
 
+  // Rename and reorder elevation levels across branches, node_positions, floor_plans, and IndexedDB blobs
+  const handleSaveManagedLevels = async (orderedItems: ManagedLevelItem[]) => {
+    const result = applyLevelOrderAndRenames({
+      orderedItems,
+      branches: project.branches,
+      floorPlans: project.floor_plans,
+      nodePositions: project.node_positions,
+      activeLevel,
+    });
+
+    if (project.id && project.id !== 'PRJ_DEFAULT' && result.renamedPairs.length > 0) {
+      await Promise.all(
+        result.renamedPairs.map(({ oldName, newName }) =>
+          renamePlanBlob(project.id, oldName, newName).catch((err) => {
+            console.error(`Failed to rename plan blob from ${oldName} to ${newName}:`, err);
+          })
+        )
+      );
+    }
+
+    setActiveLevel(result.activeLevel);
+    onUpdateProject({
+      ...project,
+      branches: result.branches,
+      floor_plans: result.floorPlans,
+      node_positions: result.nodePositions,
+    });
+  };
+
   // Filter branches and nodes on active level
   const activeLevelBranches = useMemo(() => {
     return project.branches.filter((b) => b.level === activeLevel);
@@ -1400,8 +1430,49 @@ export function FloorPlanViewer({
         onSelectLevel={setActiveLevel}
         onAddLevel={() => {
           const newName = prompt('Enter new elevation level name (e.g. Level 2, Mezzanine):');
-          if (newName && newName.trim()) setActiveLevel(newName.trim());
+          const cleanName = newName?.trim();
+          if (!cleanName) return;
+          if (!allLevels.includes(cleanName)) {
+            const updatedPlans: Record<string, LevelPlanMetadata> = {
+              ...(project.floor_plans || {}),
+            };
+            allLevels.forEach((lvl, idx) => {
+              const existing = updatedPlans[lvl];
+              if (existing) {
+                if (typeof existing.order !== 'number') {
+                  updatedPlans[lvl] = { ...existing, order: idx };
+                }
+              } else {
+                updatedPlans[lvl] = {
+                  level: lvl,
+                  fileName: '',
+                  pageNumber: 1,
+                  pixelsPerMeter: 0,
+                  knownDistanceM: 0,
+                  imageWidth: 2000,
+                  imageHeight: 1500,
+                  order: idx,
+                };
+              }
+            });
+            updatedPlans[cleanName] = {
+              level: cleanName,
+              fileName: '',
+              pageNumber: 1,
+              pixelsPerMeter: 0,
+              knownDistanceM: 0,
+              imageWidth: 2000,
+              imageHeight: 1500,
+              order: allLevels.length,
+            };
+            onUpdateProject({
+              ...project,
+              floor_plans: updatedPlans,
+            });
+          }
+          setActiveLevel(cleanName);
         }}
+        onOpenManageLevels={() => setIsManageLevelsOpen(true)}
         planMetadata={currentLevelPlan}
         activeTool={activeTool}
         onSelectTool={setActiveTool}
@@ -2219,6 +2290,17 @@ export function FloorPlanViewer({
         pdfData={currentPlanBuffer}
         currentPage={currentLevelPlan?.pageNumber || 1}
         onSelectPage={handleSelectPdfPage}
+      />
+
+      {/* Manage Levels (Rename & Reorder) Modal */}
+      <ManageLevelsModal
+        isOpen={isManageLevelsOpen}
+        onClose={() => setIsManageLevelsOpen(false)}
+        levels={allLevels}
+        branches={project.branches}
+        nodePositions={project.node_positions}
+        floorPlans={project.floor_plans}
+        onSave={handleSaveManagedLevels}
       />
 
       {/* Cascade Delete Confirmation Dialog */}

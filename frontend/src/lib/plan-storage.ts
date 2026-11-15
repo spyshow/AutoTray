@@ -118,3 +118,15 @@ export async function clearProjectPlans(projectId: string): Promise<void> {
     request.onerror = () => reject(request.error);
   });
 }
+
+export async function renamePlanBlob(
+  projectId: string,
+  oldLevel: string,
+  newLevel: string
+): Promise<void> {
+  if (!projectId || !oldLevel || !newLevel || oldLevel === newLevel) return;
+  const existing = await getPlanBlob(projectId, oldLevel);
+  if (!existing) return;
+  await savePlanBlob(projectId, newLevel, existing.blob, existing.mimeType);
+  await deletePlanBlob(projectId, oldLevel);
+}
