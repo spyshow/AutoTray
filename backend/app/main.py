@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException, Depends, Query
@@ -5,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from .database import engine, Base, SessionLocal, get_db
+from .database import engine, Base, SessionLocal, get_db, init_and_migrate_db
 from .db_models import *  # Ensure all models are registered with Base.metadata
 from .models import (
     CalculationRequest,
@@ -34,8 +35,8 @@ from .sample_generator import generate_sample_excel_workbook
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: ensure tables exist and seed default catalog & demo project
-    Base.metadata.create_all(bind=engine)
+    # Startup: ensure tables exist, migrate columns, and seed default catalog & demo project
+    init_and_migrate_db()
     db = SessionLocal()
     try:
         seed_cable_catalog(db)
@@ -54,10 +55,13 @@ app = FastAPI(
 )
 
 # CORS Middleware
+_raw_cors = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+_cors_origins = [o.strip() for o in _raw_cors.split(",") if o.strip()]
+_allow_creds = "*" not in _cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_allow_creds,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -219,4 +223,4 @@ def download_sample_template():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)

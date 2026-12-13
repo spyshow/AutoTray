@@ -80,7 +80,8 @@ export function KpiCards({ summary, diagnostics }: KpiCardsProps) {
                 {summary.total_branches}
               </span>
               <Badge variant="secondary" className="text-[10px]">
-                {summary.total_tray_length_m} m span
+                {summary.total_tray_length_m} m tray
+                {(summary.total_conduit_length_m ?? 0) > 0 ? ` + ${summary.total_conduit_length_m} m conduit` : ''}
               </Badge>
             </div>
             <p className="text-[11px] text-slate-400 mt-1">
@@ -139,7 +140,7 @@ export function KpiCards({ summary, diagnostics }: KpiCardsProps) {
               </span>
               {summary.overfilled_branches_count > 0 ? (
                 <Badge variant="destructive" className="text-[10px]">
-                  &gt; 900mm Split Req
+                  Multi-Tier Split
                 </Badge>
               ) : hasDiagIssues ? (
                 <Badge variant="warning" className="text-[10px]">
@@ -152,7 +153,7 @@ export function KpiCards({ summary, diagnostics }: KpiCardsProps) {
               )}
             </div>
             <p className="text-[11px] text-slate-400 mt-1">
-              {isOverfilled ? 'Requires double tier tray' : 'All standard trays fit'}
+              {isOverfilled ? 'Auto-split into multi-tier trays' : 'All standard trays fit'}
             </p>
           </div>
           <div className={`p-2.5 rounded-xl ${

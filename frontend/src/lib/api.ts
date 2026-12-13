@@ -141,7 +141,8 @@ export async function apiAddCatalogItem(item: CableCatalogItem): Promise<CableCa
 // ---------------------------------------------------------------------------
 
 export async function calculateSizingApi(
-  payload: CalculationRequest
+  payload: CalculationRequest,
+  signal?: AbortSignal
 ): Promise<CalculationResponse> {
   const response = await fetch(`${API_BASE_URL}/api/v1/calculate-sizing`, {
     method: 'POST',
@@ -149,6 +150,7 @@ export async function calculateSizingApi(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
+    signal,
   });
 
   if (!response.ok) {

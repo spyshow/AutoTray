@@ -12,8 +12,8 @@ import {
   SortingState,
   PaginationState,
 } from '@tanstack/react-table';
-import { Branch, Cable, SupportMountingType } from '@/lib/types';
-import { incrementIdentifier, cn } from '@/lib/utils';
+import { Branch, Cable, SupportMountingType, ConduitType } from '@/lib/types';
+import { incrementIdentifier, getNextBranchId, parsePositiveNumberInput, cn } from '@/lib/utils';
 import { getStoredPageSize, setStoredPageSize } from '@/lib/page-size-storage';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -27,6 +27,7 @@ import {
   ArrowUpDown,
   MoveVertical,
   MoveHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 
 interface EditableCellInputProps {
@@ -63,6 +64,15 @@ function EditableCellInput({
     }
   }, [initialValue]);
 
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
   const commitValue = useCallback(
     (valueToCommit: string | number) => {
       if (timerRef.current) {
@@ -72,9 +82,11 @@ function EditableCellInput({
       isTypingRef.current = false;
       if (valueToCommit !== initialValue) {
         if (type === 'number') {
-          const num = parseFloat(String(valueToCommit));
-          if (!isNaN(num)) {
+          const num = parsePositiveNumberInput(valueToCommit);
+          if (num !== null) {
             onSave(num);
+          } else {
+            setVal(initialValue ?? '');
           }
         } else {
           onSave(String(valueToCommit).trim());
@@ -125,6 +137,7 @@ interface BranchesTableProps {
   cables?: Cable[];
   defaultTrayHeight: number;
   defaultMountingType?: SupportMountingType;
+  defaultConduitType?: ConduitType;
   onUpdateBranch: (index: number, updated: Branch) => void;
   onAddBranch: (branch: Branch) => void;
   onDeleteBranch: (index: number) => void;
@@ -137,6 +150,7 @@ export function BranchesTable({
   cables = [],
   defaultTrayHeight,
   defaultMountingType = 'ceiling_trapeze',
+  defaultConduitType = 'EMT',
   onUpdateBranch,
   onAddBranch,
   onDeleteBranch,
@@ -327,14 +341,15 @@ export function BranchesTable({
         ? branchesList[branchesList.length - 1]
         : null;
 
-    if (lastBranch) {
-      // 1. Take the last Tray Segment ID and increment its number by 1 (ensuring uniqueness)
-      let nextBranchId = incrementIdentifier(lastBranch.branch_id);
-      const existingBranchIds = new Set(branchesList.map(b => b.branch_id.trim().toLowerCase()));
-      while (existingBranchIds.has(nextBranchId.trim().toLowerCase())) {
-        nextBranchId = incrementIdentifier(nextBranchId);
-      }
+    const nextLevel =
+      levelFilter !== 'ALL'
+        ? levelFilter
+        : lastBranch?.level || 'Level 1';
 
+    // Propose default branch ID formatted as BR_<Level>_<Serial> (e.g. BR_L0_33)
+    const nextBranchId = getNextBranchId(branchesList, nextLevel);
+
+    if (lastBranch) {
       // 2. Use the last ToNode as FromNode
       const nextNodeFrom = lastBranch.node_to || 'NODE_1';
 
@@ -343,9 +358,6 @@ export function BranchesTable({
       if (nextNodeTo.trim().toLowerCase() === nextNodeFrom.trim().toLowerCase()) {
         nextNodeTo = `${nextNodeFrom}_NEXT`;
       }
-
-      // 4. Use the same Elevation Level
-      const nextLevel = lastBranch.level || 'Level 1';
 
       onAddBranch({
         branch_id: nextBranchId,
@@ -360,10 +372,10 @@ export function BranchesTable({
     } else {
       const newIdx = 1;
       onAddBranch({
-        branch_id: `BR_L1_${newIdx.toString().padStart(2, '0')}`,
+        branch_id: nextBranchId,
         node_from: `NODE_${newIdx}`,
         node_to: `NODE_${newIdx + 1}`,
-        level: 'Level 1',
+        level: nextLevel,
         branch_type: 'horizontal',
         length_m: 6.0,
         tray_height_mm: defaultTrayHeightRef.current,
@@ -543,26 +555,141 @@ export function BranchesTable({
         },
       },
       {
+        accessorKey: 'raceway_type',
+        header: 'Raceway',
+        cell: ({ row }) => {
+          const isConduit = row.original.raceway_type === 'conduit';
+          const cType = row.original.conduit_type || defaultConduitType || 'EMT';
+          return (
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  const idx = branchesRef.current.indexOf(row.original);
+                  if (idx !== -1) {
+                    onUpdateBranchRef.current(idx, {
+                      ...row.original,
+                      raceway_type: isConduit ? 'tray' : 'conduit',
+                      conduit_type: isConduit ? row.original.conduit_type : (row.original.conduit_type || defaultConduitType || 'EMT'),
+                    });
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold cursor-pointer border transition ${
+                  isConduit
+                    ? 'bg-teal-100 text-teal-800 border-teal-300 hover:bg-teal-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                }`}
+                title="Click to toggle Cable Tray / Conduit"
+              >
+                {isConduit ? 'Conduit' : 'Tray'}
+              </button>
+              {isConduit && (
+                <select
+                  value={cType}
+                  onChange={e => {
+                    const idx = branchesRef.current.indexOf(row.original);
+                    if (idx !== -1) {
+                      onUpdateBranchRef.current(idx, {
+                        ...row.original,
+                        conduit_type: e.target.value as ConduitType,
+                      });
+                    }
+                  }}
+                  className="text-[11px] font-mono bg-white border border-teal-300 text-teal-900 rounded px-1 py-0.5 outline-none cursor-pointer"
+                  title="Conduit material type"
+                >
+                  <option value="EMT">EMT</option>
+                  <option value="RGS">RGS</option>
+                  <option value="PVC">PVC</option>
+                  <option value="FMC">FMC</option>
+                </select>
+              )}
+            </div>
+          );
+        },
+      },
+      {
         accessorKey: 'length_m',
         header: 'Length (m)',
         cell: ({ row }) => {
+          const isManual = Boolean(row.original.is_manual_length);
           return (
-            <EditableCellInput
-              type="number"
-              step="0.5"
-              min="0.5"
-              value={row.original.length_m}
-              onSave={newLen => {
-                const idx = branchesRef.current.indexOf(row.original);
-                if (idx !== -1) {
-                  onUpdateBranchRef.current(idx, {
-                    ...row.original,
-                    length_m: parseFloat(String(newLen)) || 1,
-                  });
-                }
-              }}
-              className="font-mono text-xs text-right border border-transparent hover:border-slate-300 focus:border-blue-500 bg-transparent px-1 py-0.5 rounded w-16 outline-none"
-            />
+            <div className="flex items-center gap-1.5 justify-end">
+              <EditableCellInput
+                type="number"
+                step="0.5"
+                min="0.5"
+                value={row.original.length_m}
+                onSave={newLen => {
+                  const idx = branchesRef.current.indexOf(row.original);
+                  const validLen = parsePositiveNumberInput(newLen);
+                  if (idx !== -1 && validLen !== null) {
+                    onUpdateBranchRef.current(idx, {
+                      ...row.original,
+                      length_m: validLen,
+                      is_manual_length: true,
+                    });
+                  }
+                }}
+                className="font-mono text-xs text-right border border-transparent hover:border-slate-300 focus:border-blue-500 bg-transparent px-1 py-0.5 rounded w-16 outline-none"
+              />
+              {isManual && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <span
+                    className="text-[9px] bg-amber-100 text-amber-800 font-semibold px-1 py-0.5 rounded border border-amber-200"
+                    title="Manual table override: won't be modified by floor plan scale adjustments"
+                  >
+                    Manual
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const idx = branchesRef.current.indexOf(row.original);
+                      if (idx !== -1) {
+                        onUpdateBranchRef.current(idx, {
+                          ...row.original,
+                          is_manual_length: false,
+                        });
+                      }
+                    }}
+                    className="p-0.5 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-100"
+                    title="Reset to Plan Measurement"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'extra_cable_m',
+        header: 'Extra Cable (m)',
+        cell: ({ row }) => {
+          if (row.original.branch_type !== 'vertical' && row.original.raceway_type !== 'conduit') {
+            return <span className="text-slate-400 text-xs block text-right pr-2">—</span>;
+          }
+          return (
+            <div className="flex items-center justify-end">
+              <EditableCellInput
+                type="number"
+                step="0.5"
+                min="0"
+                value={row.original.extra_cable_m ?? 0}
+                onSave={newExtra => {
+                  const idx = branchesRef.current.indexOf(row.original);
+                  if (idx !== -1) {
+                    const parsed = parseFloat(String(newExtra));
+                    onUpdateBranchRef.current(idx, {
+                      ...row.original,
+                      extra_cable_m: !isNaN(parsed) && parsed >= 0 ? parsed : 0,
+                    });
+                  }
+                }}
+                className="font-mono text-xs text-right border border-transparent hover:border-slate-300 focus:border-blue-500 bg-transparent px-1 py-0.5 rounded w-16 outline-none"
+              />
+            </div>
           );
         },
       },
@@ -570,6 +697,9 @@ export function BranchesTable({
         accessorKey: 'tray_height_mm',
         header: 'Height (mm)',
         cell: ({ row }) => {
+          if (row.original.raceway_type === 'conduit') {
+            return <span className="text-slate-400 text-xs block text-right pr-2">—</span>;
+          }
           const val = row.original.tray_height_mm ?? defaultTrayHeightRef.current;
           return (
             <EditableCellInput
@@ -579,10 +709,11 @@ export function BranchesTable({
               value={val}
               onSave={newH => {
                 const idx = branchesRef.current.indexOf(row.original);
-                if (idx !== -1) {
+                const validH = parsePositiveNumberInput(newH);
+                if (idx !== -1 && validH !== null) {
                   onUpdateBranchRef.current(idx, {
                     ...row.original,
-                    tray_height_mm: parseFloat(String(newH)) || defaultTrayHeightRef.current,
+                    tray_height_mm: validH,
                   });
                 }
               }}
@@ -630,7 +761,17 @@ export function BranchesTable({
               size="sm"
               onClick={() => {
                 const idx = branchesRef.current.indexOf(row.original);
-                if (idx !== -1) onDeleteBranchRef.current(idx);
+                if (idx !== -1) {
+                  setSelectedIndices(prev => {
+                    const next = new Set<number>();
+                    prev.forEach(i => {
+                      if (i < idx) next.add(i);
+                      else if (i > idx) next.add(i - 1);
+                    });
+                    return next;
+                  });
+                  onDeleteBranchRef.current(idx);
+                }
               }}
               className="h-7 w-7 p-0 text-slate-400 hover:text-red-600"
               title="Delete Branch"
@@ -641,14 +782,14 @@ export function BranchesTable({
         },
       },
     ],
-    // Only recompute columns when selection changes or default mounting changes
-    [selectedIndices, isAllFilteredSelected, isSomeFilteredSelected, defaultMountingType]
+    // Only recompute columns when selection or defaults change
+    [selectedIndices, isAllFilteredSelected, isSomeFilteredSelected, defaultMountingType, defaultConduitType]
   );
 
   const table = useReactTable({
     data: filteredBranches,
     columns,
-    getRowId: (row, index) => `${row.branch_id || 'branch'}_${index}`,
+    getRowId: (_row, index) => String(index),
     state: { sorting, pagination },
     onSortingChange: setSorting,
     onPaginationChange: setPagination,

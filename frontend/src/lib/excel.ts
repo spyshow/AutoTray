@@ -116,16 +116,51 @@ export function detectHasIecDesignations(sampleRows: any[][]): boolean {
 
 export function autoDetectCablesMapping(headers: string[]) {
   const cableTagCol = findBestHeaderMatch(headers, ['cable tag', 'tag', 'cable no', 'cable_id', 'cable id', 'cable name', 'wire', 'cable', 'id']);
-  const cableSourceCol = findBestHeaderMatch(headers, ['source (from)', 'source node', 'from node', 'source', 'origin', 'from', 'start node', 'panel', 'src']);
-  const cableDestCol = findBestHeaderMatch(headers, ['destination (to)', 'dest node', 'destination node', 'to node', 'destination', 'target', 'equipment', 'to', 'end node', 'dst']);
+
+  // Filter out headers containing 'panel' to prevent panel columns from being mistakenly picked as endpoints
+  const nonPanelHeaders = headers.filter(h => !String(h || '').trim().toLowerCase().includes('panel'));
+  const candidateHeaders = nonPanelHeaders.length > 0 ? nonPanelHeaders : headers;
+
+  const cableSourceCol = findBestHeaderMatch(candidateHeaders, [
+    'source (from)',
+    'origin (source / from)',
+    'from (source)',
+    'source node',
+    'from node',
+    'source',
+    'origin',
+    'from',
+    'start node',
+    'src',
+  ]);
+  const cableDestCol = findBestHeaderMatch(candidateHeaders, [
+    'destination (to)',
+    'destination (target / to)',
+    'destination (to node)',
+    'to (destination)',
+    'dest node',
+    'destination node',
+    'to node',
+    'destination',
+    'target',
+    'equipment',
+    'to',
+    'end node',
+    'dst',
+  ]);
   const cableSourcePanelCol = findBestHeaderMatch(headers, ['source panel', 'src panel', 'from panel', 'owning panel', 'panel from', 'source_panel', 'src_panel']);
   const cableDestPanelCol = findBestHeaderMatch(headers, ['dest panel', 'destination panel', 'to panel', 'target panel', 'panel to', 'dest_panel', 'dst_panel']);
   const cableCoresCol = findBestHeaderMatch(headers, ['no. of cores', 'no of cores', 'number of cores', 'cores', 'no. of conductors', 'conductors', 'no of cond']);
-  const cableSizeCol = findBestHeaderMatch(headers, ['cross section', 'cross_section', 'cross-section', 'size (mm2)', 'size mm2', 'sqmm', 'size', 'conductor size', 'mm2']);
+  const exactSpecCol = findBestHeaderMatch(
+    headers.filter(h => h !== cableCoresCol),
+    ['cores spec', 'specification', 'spec', 'cable spec', 'dimension', 'cable size', 'designation', 'part number', 'part no', 'cores x size', 'cable type', 'cable_type']
+  );
+  const sizeHeaders = headers.filter(h => h !== cableCoresCol && h !== exactSpecCol);
+  const cableSizeCol = findBestHeaderMatch(sizeHeaders, ['cross section', 'cross_section', 'cross-section', 'size (mm2)', 'size mm2', 'sqmm', 'size', 'conductor size', 'mm2']);
 
   // Exclude columns already assigned to cores/size from being mistakenly matched as cableTypeCol
   const typeHeaders = headers.filter(h => h !== cableCoresCol && h !== cableSizeCol);
-  const cableTypeCol = findBestHeaderMatch(typeHeaders, [
+  const cableTypeCol = exactSpecCol || findBestHeaderMatch(typeHeaders, [
     'cores spec', 'specification', 'spec', 'cable spec', 'dimension', 'cable size', 'designation', 'part number', 'part no',
     'cross section', 'cores x size', 'cable type', 'cable_type', 'type', 'service', 'class', 'voltage', 'category', 'function'
   ]);
@@ -185,6 +220,82 @@ export function stripCableSpecUnits(rawSpec: string): string {
     .trim();
 }
 
+export function isCableMissingOdSpec(
+  cable: Pick<Cable, 'cable_type' | 'od_mm'>,
+  customRules?: Record<string, number>
+): boolean {
+  if (cable.od_mm !== undefined && cable.od_mm !== null && !isNaN(cable.od_mm) && cable.od_mm > 0) {
+    return false;
+  }
+  const rawSpec = String(cable.cable_type || '').trim();
+  if (!rawSpec) return false;
+  const spec = normalizeCableSpec(rawSpec) || rawSpec;
+  const cleanSpec = stripCableSpecUnits(spec);
+  if (!cleanSpec) return false;
+
+  if (matchCustomOdRule(rawSpec, customRules) !== undefined || matchCustomOdRule(spec, customRules) !== undefined) {
+    return false;
+  }
+  const catOd = lookupCatalogCableOd(cleanSpec) || lookupCatalogCableOd(spec) || lookupCatalogCableOd(rawSpec);
+  return !(catOd !== null && catOd > 0);
+}
+
+export function applyCatalogRulesToCables(
+  cables: Cable[],
+  rulesMap: Record<string, number>
+): Cable[] {
+  const normalizedRules = new Map<string, number>();
+  Object.entries(rulesMap || {}).forEach(([k, v]) => {
+    const clean = stripCableSpecUnits(k).toLowerCase();
+    if (clean && v > 0) normalizedRules.set(clean, v);
+  });
+  if (normalizedRules.size === 0) return cables;
+
+  return cables.map(c => {
+    const cType = String(c.cable_type || '').trim().toLowerCase();
+    const cleanType = stripCableSpecUnits(cType);
+    const matchedOd = normalizedRules.get(cleanType) ?? normalizedRules.get(cType);
+    if (matchedOd !== undefined && c.od_mm !== matchedOd) {
+      return { ...c, od_mm: matchedOd };
+    }
+    return c;
+  });
+}
+
+export function matchCustomOdRule(
+  rawType: string,
+  customRules?: Record<string, number>
+): number | undefined {
+  if (!customRules) return undefined;
+  const lowerRaw = String(rawType || '').trim().toLowerCase();
+  const rawClean = stripCableSpecUnits(lowerRaw);
+  if (!rawClean) return undefined;
+
+  // Pass 1: Exact match (unit-stripped or raw lowercase)
+  for (const [k, v] of Object.entries(customRules)) {
+    const kLower = k.toLowerCase().trim();
+    const kClean = stripCableSpecUnits(kLower);
+    if (!kClean || !(v > 0)) continue;
+    if (kClean === rawClean || kLower === lowerRaw) {
+      return v;
+    }
+  }
+
+  // Pass 2: Bounded token match for non-numeric-spec custom names
+  for (const [k, v] of Object.entries(customRules)) {
+    const kLower = k.toLowerCase().trim();
+    const kClean = stripCableSpecUnits(kLower);
+    if (!kClean || !(v > 0)) continue;
+    if (/\d+\s*[xXgG*×\/]\s*\d+/.test(kClean)) continue;
+    const escaped = kClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![\\da-z.])${escaped}(?![\\da-z.])`, 'i');
+    if (re.test(rawClean)) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Normalizes industrial and European cable designations:
  * - Decimal commas: "1,5 mm²" -> "1.5", "0,56" -> "0.56"
@@ -225,7 +336,63 @@ export function guessCableCategory(rawType: string): CableCategory {
   // Normalize European decimal commas between digits (e.g. "1,5mm²" -> "1.5mm²", "0,56" -> "0.56")
   s = s.replace(/(\d+),(\d+)/g, '$1.$2');
 
-  // 1. Explicit Data / Bus / Communication keywords
+  // 1. Multi-pair / group cable check (e.g. "4x2 0.56mm²", "4x2x0.56", "2x2x0.75")
+  // All cables <= 1.5 mm² or with > 7 wires default to Control / Signal
+  const pairRegex = /(\d+)\s*[xX*×]\s*(\d+)\s*(?:[xX*×Gg]+|\s+)\s*([\d\.]+)/;
+  const mPair = s.match(pairRegex);
+  if (mPair) {
+    const groups = parseInt(mPair[1], 10);
+    const wiresPerGroup = parseInt(mPair[2], 10);
+    const totalWires = !isNaN(groups) && !isNaN(wiresPerGroup) ? groups * wiresPerGroup : groups;
+    const pairSize = parseFloat(mPair[3]);
+    if ((!isNaN(pairSize) && pairSize <= 1.5) || (!isNaN(totalWires) && totalWires > 7)) {
+      return 'control';
+    }
+    if (!isNaN(pairSize) && pairSize > 1.5) {
+      return 'power';
+    }
+    return 'control';
+  }
+
+  // 2. Multi-conductor pattern: 1X 95mm², 1G 50mm², 5G 10mm², 4x2.5, 8x2.5, 12G 2.5, 3G 1.5, 12x1.5
+  // Any cable with conductor cross section <= 1.5 mm² OR wire count > 7 defaults to Control / Signal
+  const coreSizeRegex =
+    /(?:^|[^\d.])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)(?!\s*(?:kv|v|hz|ma|a)\b)/i;
+  const mCore = s.match(coreSizeRegex);
+  if (mCore) {
+    const wires = parseInt(mCore[1], 10);
+    const size = parseFloat(mCore[2]);
+    if ((!isNaN(size) && size <= 1.5) || (!isNaN(wires) && wires > 7)) {
+      return 'control';
+    }
+    if (!isNaN(size) && size > 1.5) {
+      return 'power';
+    }
+    return 'control';
+  }
+
+  // 3. Single core cross-sectional area or bare numeric size: "1.5mm²", "1.5", "0.75", "95mm²", "185 mm2"
+  const singleAreaRegex = /(?:^|[^\d.])(\d+(?:\.\d+)?)\s*(?:mm2|sqmm|mm²|\bmm\b)/i;
+  const bareSizeRegex = /^\s*(\d+(?:\.\d+)?)\s*$/;
+  const mArea = s.match(singleAreaRegex) || s.match(bareSizeRegex);
+  if (mArea) {
+    const size = parseFloat(mArea[1]);
+    if (!isNaN(size) && size <= 1.5) {
+      return 'control';
+    }
+    if (!isNaN(size) && size > 1.5) {
+      return 'power';
+    }
+  }
+
+  // 4. Wire/core count only (e.g. "10 cores", "12c", "8 wires")
+  const wireCountRegex = /(?:^|[^\d])(\d+)\s*(?:c|core|cores|wire|wires)\b/i;
+  const mWires = s.match(wireCountRegex);
+  if (mWires && parseInt(mWires[1], 10) > 7) {
+    return 'control';
+  }
+
+  // 5. Explicit Data / Bus / Communication keywords
   if (
     s.includes('data') ||
     s.includes('bus') ||
@@ -240,7 +407,7 @@ export function guessCableCategory(rawType: string): CableCategory {
     return 'data';
   }
 
-  // 2. Explicit Power keywords
+  // 6. Explicit Power keywords
   if (
     s.includes('pwr') ||
     s.includes('power') ||
@@ -254,40 +421,6 @@ export function guessCableCategory(rawType: string): CableCategory {
     s.includes('1kv')
   ) {
     return 'power';
-  }
-
-  // 3. Multi-pair instrumentation / data cable check (e.g. "4x2 0,56mm²", "4x2x0.56")
-  const pairRegex = /(\d+)\s*[xX*×]\s*(\d+)\s*(?:[xX*×Gg]+|\s+)\s*([\d\.]+)/;
-  const mPair = s.match(pairRegex);
-  if (mPair) {
-    const pairSize = parseFloat(mPair[3]);
-    if (!isNaN(pairSize) && pairSize > 1.5) {
-      return 'power';
-    }
-    return 'data';
-  }
-
-  // 4. Multi-conductor pattern: 1X 95mm², 1G 50mm², 5G 10mm², 4x2.5, 4x50, 3G 1.5, 12x1.5
-  // Any cable with conductor cross section > 1.5 mm² defaults to power
-  const coreSizeRegex = /(?:^|[^\d])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)/i;
-  const mCore = s.match(coreSizeRegex);
-  if (mCore) {
-    const size = parseFloat(mCore[2]);
-    if (!isNaN(size) && size > 1.5) {
-      return 'power';
-    }
-    return 'control';
-  }
-
-  // 5. Single core cross-sectional area only: "95mm²", "185 mm2", "240 sqmm", "25 mm"
-  const singleAreaRegex = /(?:^|[^\d])(\d+(?:\.\d+)?)\s*(?:mm2|sqmm|mm²|\bmm\b)/i;
-  const mArea = s.match(singleAreaRegex);
-  if (mArea) {
-    const size = parseFloat(mArea[1]);
-    if (!isNaN(size) && size > 1.5) {
-      return 'power';
-    }
-    return 'control';
   }
 
   return 'control';
@@ -363,7 +496,7 @@ export function mapRawDataToCables(
     // If IEC 81346 normalization is enabled (Method 2: internal +M- collapses to Panel, field +E- groups by drop point)
     if (options?.normalizeIecNodes) {
       src = normalizeIecNode(src, resolvedSrcPanel, options.groupByDropPoint ?? true);
-      dst = normalizeIecNode(dst, resolvedDstPanel, options.groupByDropPoint ?? true);
+      // NOTE: Destination (To) strictly points to and preserves the exact value from the user's assigned Excel column (rawDst)
     }
 
     // If source or dest is already a panel code (e.g. "P101", "MCC_L1"), register as panel
@@ -382,7 +515,7 @@ export function mapRawDataToCables(
     }
 
     let rawType = typeIdx !== -1 && row[typeIdx] !== undefined ? String(row[typeIdx]).trim() : '';
-    let usedCountAsCores = false;
+    const rawTypeOriginal = rawType;
 
     // A) If separate cores and size columns are mapped, combine them into standard spec (e.g. 4x1.5)
     if (coresIdx !== -1 && sizeIdx !== -1) {
@@ -392,24 +525,18 @@ export function mapRawDataToCables(
         rawType = `${cVal}x${sVal}`;
       }
     } else if (coresIdx !== -1 && sizeIdx === -1 && rawType) {
-      // Cores mapped and rawType contains a size number (e.g. "1.5" or "1.5 mm²")
+      // Cores mapped and rawType contains a size number (e.g. "1.5" or "1,5 mm²")
       const cVal = row[coresIdx] !== undefined ? String(row[coresIdx]).trim() : '';
-      const sizeMatch = rawType.match(/^(\d+(?:\.\d+)?)\s*(?:mm²|sqmm|mm2)?$/i);
+      const sizeMatch = rawType.replace(/(\d+),(\d+)/g, '$1.$2').match(/^(\d+(?:\.\d+)?)\s*(?:mm²|sqmm|mm2)?$/i);
       if (cVal && sizeMatch) {
         rawType = `${cVal}x${sizeMatch[1]}`;
       }
-    } else if (coresIdx === -1 && sizeIdx !== -1 && countIdx !== -1) {
-      // Cores column was not explicitly mapped, but countIdx has small integer (e.g. 1..12) and sizeIdx has cross section
-      const cVal = row[countIdx] !== undefined ? String(row[countIdx]).trim() : '';
-      const sVal = row[sizeIdx] !== undefined ? String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim() : '';
-      const cNum = parseInt(cVal, 10);
-      const sNum = parseFloat(sVal);
-      if (!isNaN(cNum) && cNum >= 1 && cNum <= 12 && !isNaN(sNum) && sNum > 0) {
-        rawType = `${cNum}x${sVal}`;
-        usedCountAsCores = true;
-      }
+    } else if (sizeIdx !== -1 && !rawType) {
+      const sVal = row[sizeIdx] !== undefined ? String(row[sizeIdx]).trim() : '';
+      if (sVal) rawType = sVal;
     }
 
+    const rawTypeBeforeNorm = rawType;
     // Standardize via normalizeCableSpec (handles 2Xx1.5, 4Gx1.5, 4x2 0.56, 1,5mm², etc.)
     const normalizedSpec = normalizeCableSpec(rawType);
     if (normalizedSpec) {
@@ -420,27 +547,33 @@ export function mapRawDataToCables(
       rawType = 'Control';
     }
 
-    const normalizedType = typeCategoryMap[rawType] || guessCableCategory(rawType);
+    const mappedCategory =
+      typeCategoryMap[rawTypeBeforeNorm] ||
+      typeCategoryMap[rawTypeOriginal] ||
+      typeCategoryMap[rawType];
+    let normalizedType: CableCategory = mappedCategory || guessCableCategory(rawType);
+    if (!mappedCategory) {
+      const parsedCores = coresIdx !== -1 && row[coresIdx] !== undefined
+        ? parseInt(String(row[coresIdx]).trim(), 10)
+        : NaN;
+      const parsedSize = sizeIdx !== -1 && row[sizeIdx] !== undefined
+        ? parseFloat(String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim())
+        : NaN;
+      if ((!isNaN(parsedCores) && parsedCores > 7) || (!isNaN(parsedSize) && parsedSize > 0 && parsedSize <= 1.5)) {
+        normalizedType = 'control';
+      }
+    }
 
     let od_mm: number | undefined = undefined;
     if (odIdx !== -1 && row[odIdx] !== undefined && String(row[odIdx]).trim() !== '') {
-      const parsed = parseFloat(String(row[odIdx]));
+      const parsed = parseFloat(String(row[odIdx]).replace(/,/g, '.'));
       if (!isNaN(parsed) && parsed > 0) {
         od_mm = parsed;
       }
     }
 
     if (od_mm === undefined && defaultOdMap?.custom) {
-      const lowerRaw = rawType.toLowerCase();
-      const rawClean = stripCableSpecUnits(lowerRaw);
-      for (const [k, v] of Object.entries(defaultOdMap.custom)) {
-        const kLower = k.toLowerCase().trim();
-        const kClean = stripCableSpecUnits(kLower);
-        if ((kClean === rawClean || kLower === lowerRaw || kLower.includes(lowerRaw) || lowerRaw.includes(kLower)) && v > 0) {
-          od_mm = v;
-          break;
-        }
-      }
+      od_mm = matchCustomOdRule(rawType, defaultOdMap.custom);
     }
 
     if (od_mm === undefined) {
@@ -460,9 +593,9 @@ export function mapRawDataToCables(
       }
     }
 
-    // Default count to 1 unless an explicit count column was mapped and not consumed as cores
+    // Default count to 1 unless an explicit count column was mapped
     let count = 1;
-    if (countIdx !== -1 && !usedCountAsCores && row[countIdx] !== undefined && String(row[countIdx]).trim() !== '') {
+    if (countIdx !== -1 && row[countIdx] !== undefined && String(row[countIdx]).trim() !== '') {
       const rawCount = parseInt(String(row[countIdx]), 10);
       if (!isNaN(rawCount) && rawCount > 0) {
         count = rawCount;
@@ -555,12 +688,12 @@ export function mapRawDataToBranches(
       }
     }
 
-    const rawLen = lenIdx !== -1 && row[lenIdx] !== undefined ? parseFloat(String(row[lenIdx])) : 10.0;
+    const rawLen = lenIdx !== -1 && row[lenIdx] !== undefined ? parseFloat(String(row[lenIdx]).replace(/,/g, '.')) : 10.0;
     const length_m = isNaN(rawLen) || rawLen <= 0 ? 10.0 : rawLen;
 
     let tray_height_mm: number | undefined = undefined;
     if (hgtIdx !== -1 && row[hgtIdx] !== undefined && String(row[hgtIdx]).trim() !== '') {
-      const parsedH = parseFloat(String(row[hgtIdx]));
+      const parsedH = parseFloat(String(row[hgtIdx]).replace(/,/g, '.'));
       if (!isNaN(parsedH) && parsedH > 0) {
         tray_height_mm = parsedH;
       }

@@ -104,7 +104,7 @@ def test_multi_level_riser_routing():
 
 
 def test_overfill_split_tier():
-    # Force calculated width > 700mm
+    # Force calculated width > 600mm (1760mm -> 3 x 600mm balanced split)
     params = CalculationParameters(spare_margin_pct=10.0)
     branches = [
         Branch(branch_id="BR_HEAVY", node_from="A", node_to="B", level="Level 1", length_m=10.0)
@@ -115,8 +115,9 @@ def test_overfill_split_tier():
     resp = solve_routing_and_sizing(params, branches, cables)
     b_res = resp.branches[0]
     assert b_res.status == BranchStatus.OVERFILL_SPLIT_TIER.value
-    assert b_res.recommended_commercial_width_mm == 700
-    assert b_res.fill_ratio_pct > 100.0
+    assert b_res.recommended_commercial_width_mm == 600
+    assert b_res.tray_tiers == 3
+    assert b_res.fill_ratio_pct == 97.8
     assert resp.summary.overfilled_branches_count == 1
 
 
@@ -666,6 +667,332 @@ def test_network_node_fittings_45_deg_multiplier():
     elbow_item = next((f for f in resp.bom.fittings if f.fitting_type == "horizontal_elbow_45"), None)
     assert elbow_item is not None
     assert elbow_item.quantity == 2
+
+
+def test_equipment_drop_extra_cable_length():
+    """Extra cable length on a drop branch adds to cable length & BOM, not tray length/BOM."""
+    params = CalculationParameters(spare_margin_pct=0.0, control_fill_pct=40.0, default_tray_height_mm=60.0)
+    branches = [
+        Branch(branch_id="BR_MAIN", node_from="MAIN", node_to="N1", level="Level 1", branch_type="horizontal", length_m=54.0),
+        Branch(branch_id="BR_DROP", node_from="N1", node_to="EQ_1", level="Level 1", branch_type="vertical", length_m=3.0, extra_cable_m=3.0),
+    ]
+    cables = [
+        Cable(cable_tag="C_EQ_1", source_node="MAIN", dest_node="EQ_1", cable_type="power", od_mm=20.0, count=2)
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+
+    assert resp.summary.total_cables_routed == 1
+    assert len(resp.cables) == 1
+    c_res = resp.cables[0]
+    # 54m main + 3m drop tray + 3m extra cable = 60m per cable
+    assert c_res.total_length_m == 60.0
+    # 2 cables * 60m = 120m total routed cable length
+    assert resp.summary.total_cable_length_routed_m == 120.0
+    # Tray length must remain 54m + 3m = 57m (extra_cable_m is NOT cable tray)
+    assert resp.summary.total_tray_length_m == 57.0
+    assert resp.bom is not None
+    assert resp.bom.total_tray_length_m == 57.0
+    assert resp.bom.total_cable_length_m == 120.0
+
+
+def test_conduit_nec_sizing_fill_limits_and_no_spare_margin():
+    """NEC Ch. 9 fill limits: 53% (1 cable), 31% (2 cables), 40% (3+ cables), ignoring tray spare_margin_pct."""
+    params = CalculationParameters(spare_margin_pct=50.0, default_conduit_type="EMT")
+
+    # 1 cable OD=12mm -> area = pi * 36 = 113.1 mm^2.
+    # EMT 1/2" = 196 mm^2 * 0.53 = 103.88 (too small) -> 3/4" = 343 * 0.53 = 181.79 -> picks 3/4"
+    # 2 cables OD=12mm -> area = 226.2 mm^2.
+    # EMT 1" = 556 * 0.31 = 172.36 (too small) -> 1-1/4" = 968 * 0.31 = 300.08 -> picks 1-1/4"
+    # 3 cables OD=12mm -> area = 339.3 mm^2.
+    # EMT 1" = 556 * 0.40 = 222.4 (too small) -> 1-1/4" = 968 * 0.40 = 387.2 -> picks 1-1/4"
+    branches = [
+        Branch(branch_id="CDT_1", node_from="N1", node_to="EQ1", level="Level 1", branch_type="vertical", raceway_type="conduit", conduit_type="EMT", length_m=3.0),
+        Branch(branch_id="CDT_2", node_from="N1", node_to="EQ2", level="Level 1", branch_type="vertical", raceway_type="conduit", conduit_type="EMT", length_m=3.0),
+        Branch(branch_id="CDT_3", node_from="N1", node_to="EQ3", level="Level 1", branch_type="vertical", raceway_type="conduit", conduit_type="EMT", length_m=3.0),
+    ]
+    cables = [
+        Cable(cable_tag="C1", source_node="N1", dest_node="EQ1", cable_type="power", od_mm=12.0, count=1),
+        Cable(cable_tag="C2", source_node="N1", dest_node="EQ2", cable_type="power", od_mm=12.0, count=2),
+        Cable(cable_tag="C3", source_node="N1", dest_node="EQ3", cable_type="power", od_mm=12.0, count=3),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+
+    b1 = next(b for b in resp.branches if b.branch_id == "CDT_1")
+    b2 = next(b for b in resp.branches if b.branch_id == "CDT_2")
+    b3 = next(b for b in resp.branches if b.branch_id == "CDT_3")
+
+    assert b1.raceway_type == "conduit"
+    assert b1.conduits[0].trade_size == '3/4"'
+    assert b1.conduits[0].nec_limit_pct == 53.0
+    assert b2.conduits[0].trade_size == '1-1/4"'
+    assert b2.conduits[0].nec_limit_pct == 31.0
+    assert b3.conduits[0].trade_size == '1-1/4"'
+    assert b3.conduits[0].nec_limit_pct == 40.0
+
+    # Excluded from Tray length and Tray BOM
+    assert resp.summary.total_tray_length_m == 0.0
+    assert resp.summary.total_conduit_length_m == 9.0
+    assert resp.bom is not None
+    assert len(resp.bom.trays) == 0
+    assert len(resp.bom.conduits) == 2
+    assert any("3.0m" in c.notes and c.trade_size in c.notes for c in resp.bom.conduits)
+    assert any(a.category == "Conduit Fitting" for a in resp.bom.accessories)
+    assert any(a.category == "Conduit Support" for a in resp.bom.accessories)
+    assert not any(a.category == "Coupler" for a in resp.bom.accessories)
+
+
+def test_conduit_category_segregation_and_parallel_split_and_fitting_exclusion():
+    """Mixed categories get separate conduits; >4\" splits into parallel conduits; tray node fittings ignore conduit drops."""
+    params = CalculationParameters()
+    branches = [
+        Branch(branch_id="TRAY_1", node_from="MAIN", node_to="J1", level="Level 1", branch_type="horizontal", raceway_type="tray", length_m=10.0),
+        Branch(branch_id="TRAY_2", node_from="J1", node_to="J2", level="Level 1", branch_type="horizontal", raceway_type="tray", length_m=10.0),
+        Branch(branch_id="CDT_DROP", node_from="J1", node_to="EQ_BIG", level="Level 1", branch_type="vertical", raceway_type="conduit", conduit_type="RGS", length_m=4.0, extra_cable_m=1.5),
+    ]
+    # 6 heavy power cables OD=48mm -> area each = 1809.56 mm^2. Total = 10857 mm^2.
+    # RGS 4" = 8316 mm^2 * 0.40 = 3326.4 -> needs multiple parallel conduits (6 * 1809.56 > 3326.4; 2 per conduit = 3619 > 8316*0.31=2578 -> 1 per conduit -> 6 x 3" or 2-1/2")
+    # Wait: 1 cable OD=48mm -> 1809.56 <= RGS 2-1/2" (3137 * 0.53 = 1662.6 - no), RGS 3" (4840 * 0.53 = 2565.2 - yes!) -> 6 x 3" RGS!
+    # Plus 2 control cables OD=10mm -> 157.08 mm^2 -> RGS 1" (573 * 0.31 = 177.63)
+    cables = [
+        Cable(cable_tag="C_PWR", source_node="MAIN", dest_node="EQ_BIG", cable_type="power", od_mm=48.0, count=6),
+        Cable(cable_tag="C_CTRL", source_node="MAIN", dest_node="EQ_BIG", cable_type="control", od_mm=10.0, count=2),
+        Cable(cable_tag="C_PASS", source_node="MAIN", dest_node="J2", cable_type="power", od_mm=20.0, count=1),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+
+    cdt = next(b for b in resp.branches if b.branch_id == "CDT_DROP")
+    assert cdt.raceway_type == "conduit"
+    pwr_item = next(ci for ci in cdt.conduits if ci.category == "power")
+    ctrl_item = next(ci for ci in cdt.conduits if ci.category == "control")
+    assert pwr_item.quantity >= 2
+    assert ctrl_item.trade_size == '1"'
+
+    # Cable length includes extra_cable_m (10m tray + 4m conduit + 1.5m extra = 15.5m)
+    c_pwr = next(c for c in resp.cables if c.cable_tag == "C_PWR")
+    assert c_pwr.total_length_m == 15.5
+
+    # Node J1 only has 2 TRAY branches (TRAY_1 and TRAY_2), so it must NOT detect a 3-way Tee!
+    j1_node = next(n for n in resp.nodes if n.node_id == "J1")
+    assert len(j1_node.connected_branches) == 2
+    assert j1_node.detected_fitting_type != "horizontal_tee"
+
+
+def test_balanced_multi_tier_split_850mm_default_600():
+    """850mm required with default 600mm max splits evenly into 2 x 450mm (94.4% fill)."""
+    params = CalculationParameters(spare_margin_pct=0.0)
+    branches = [
+        Branch(branch_id="BR_850", node_from="A", node_to="B", level="Level 1", length_m=10.0)
+    ]
+    # 10 cables * 42.5mm * 2 = 850.0mm
+    cables = [
+        Cable(cable_tag="PWR_850", source_node="A", dest_node="B", cable_type="power", od_mm=42.5, count=10)
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+    b_res = resp.branches[0]
+    assert b_res.calculated_width_mm == 850.0
+    assert b_res.tray_tiers == 2
+    assert b_res.recommended_commercial_width_mm == 450
+    assert b_res.fill_ratio_pct == 94.4
+    assert b_res.status == BranchStatus.OVERFILL_SPLIT_TIER.value
+    assert resp.summary.overfilled_branches_count == 1
+
+
+def test_configurable_max_tray_width_700_vs_600():
+    """650mm required fits 1 x 700mm (OK) when max=700, and splits to 2 x 400mm when max=600."""
+    branches = [
+        Branch(branch_id="BR_650", node_from="A", node_to="B", level="Level 1", length_m=10.0)
+    ]
+    # 10 cables * 32.5mm * 2 = 650.0mm
+    cables = [
+        Cable(cable_tag="PWR_650", source_node="A", dest_node="B", cable_type="power", od_mm=32.5, count=10)
+    ]
+
+    resp_700 = solve_routing_and_sizing(CalculationParameters(spare_margin_pct=0.0, max_tray_width_mm=700), branches, cables)
+    b_700 = resp_700.branches[0]
+    assert b_700.status == BranchStatus.OK.value
+    assert b_700.tray_tiers == 1
+    assert b_700.recommended_commercial_width_mm == 700
+    assert b_700.fill_ratio_pct == 92.9
+    assert resp_700.summary.overfilled_branches_count == 0
+
+    resp_600 = solve_routing_and_sizing(CalculationParameters(spare_margin_pct=0.0, max_tray_width_mm=600), branches, cables)
+    b_600 = resp_600.branches[0]
+    assert b_600.status == BranchStatus.OVERFILL_SPLIT_TIER.value
+    assert b_600.tray_tiers == 2
+    assert b_600.recommended_commercial_width_mm == 400
+    assert b_600.fill_ratio_pct == 81.2
+    assert resp_600.summary.overfilled_branches_count == 1
+
+
+def test_multi_tier_bom_fittings_and_supports_multiplication():
+    """2-tier 10m branch scales BOM tray length to 20m, sections, couplers, supports, dead load, and fitting qty."""
+    params = CalculationParameters(spare_margin_pct=0.0, max_tray_width_mm=600)
+    branches = [
+        Branch(branch_id="BR_MAIN", node_from="A", node_to="B", level="Level 1", length_m=10.0),
+        Branch(branch_id="BR_SMALL", node_from="B", node_to="C", level="Level 1", length_m=10.0),
+    ]
+    cables = [
+        # On BR_MAIN: 10 * 42.5 * 2 = 850mm -> 2 x 450mm
+        Cable(cable_tag="C_HEAVY", source_node="A", dest_node="B", cable_type="power", od_mm=42.5, count=10),
+        # On BR_SMALL: 1 * 20 * 2 = 40mm -> 1 x 50mm
+        Cable(cable_tag="C_LIGHT", source_node="B", dest_node="C", cable_type="power", od_mm=20.0, count=1),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+
+    b_main = next(b for b in resp.branches if b.branch_id == "BR_MAIN")
+    assert b_main.tray_tiers == 2
+    assert b_main.recommended_commercial_width_mm == 450
+
+    # Compare single-tier 450mm dead load to verify 2x dead load scaling
+    from app.routing_engine import calculate_tray_dead_load_kg_m
+    single_dl = calculate_tray_dead_load_kg_m(450, 60.0, 1.5, False)
+    assert b_main.tray_dead_load_kg_m == round(single_dl * 2, 2)
+
+    # BOM tray length: 2 * 10m (450mm) + 1 * 10m (50mm) = 30m
+    assert resp.summary.total_tray_length_m == 30.0
+    assert resp.bom.total_tray_length_m == 30.0
+    tray_450 = next(t for t in resp.bom.trays if t.width_mm == 450)
+    assert tray_450.total_length_m == 20.0
+    assert tray_450.section_count_3m == 7  # ceil(20 / 3)
+    assert tray_450.branch_count == 2
+
+    # Node A (end_cap on 2-tier BR_MAIN) and Node B (elbow on max_tiers=2) -> quantity_multiplier = 2
+    node_a = next(n for n in resp.nodes if n.node_id == "A")
+    node_b = next(n for n in resp.nodes if n.node_id == "B")
+    assert node_a.tiers == 2
+    assert node_a.quantity_multiplier == 2
+    assert node_b.tiers == 2
+    assert node_b.quantity_multiplier == 2
+    # Reducer on BR_SMALL at Node B (450 -> 50) has quantity = 1 (BR_SMALL is 1-tier)
+    assert node_b.reducers["BR_SMALL"].quantity == 1
+
+    # Supports on BR_MAIN must be even (multiplied by 2 tiers)
+    assert b_main.supports_count >= 2
+    assert b_main.supports_count % 2 == 0
+
+
+def test_signal_and_bus_cables_are_sized_on_tray_and_conduit():
+    """Bug #1: signal and bus cables must contribute width, divider, and conduit sizing."""
+    params = CalculationParameters(spare_margin_pct=0.0, add_metallic_divider=True, divider_width_mm=15.0)
+    branches = [
+        Branch(branch_id="BR_TRAY", node_from="A", node_to="B", level="Level 1", raceway_type="tray", length_m=10.0),
+        Branch(branch_id="BR_CDT", node_from="B", node_to="C", level="Level 1", raceway_type="conduit", conduit_type="EMT", length_m=5.0),
+    ]
+    cables = [
+        Cable(cable_tag="C_PWR", source_node="A", dest_node="B", cable_type="Power", od_mm=20.0, count=1, category="power"),
+        Cable(cable_tag="C_SIG", source_node="A", dest_node="C", cable_type="Signal", od_mm=12.0, count=6, category="signal"),
+        Cable(cable_tag="C_BUS", source_node="A", dest_node="C", cable_type="Bus", od_mm=10.0, count=4, category="bus"),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+
+    b_tray = next(b for b in resp.branches if b.branch_id == "BR_TRAY")
+    assert b_tray.control_cables_count == 6
+    assert b_tray.data_cables_count == 4
+    assert b_tray.control_width_mm > 0.0
+    assert b_tray.data_width_mm > 0.0
+    assert b_tray.barrier_width_mm == 15.0
+    assert b_tray.calculated_width_mm > 55.0
+
+    b_cdt = next(b for b in resp.branches if b.branch_id == "BR_CDT")
+    assert len(b_cdt.conduits) >= 2
+    assert b_cdt.conduit_summary
+    assert b_cdt.fill_ratio_pct > 0.0
+    assert resp.bom is not None and len(resp.bom.conduits) >= 1
+
+
+def test_case_differing_node_names_do_not_crash_and_merge_fittings():
+    """Bug #2: Case-differing node names (JB_1 vs jb_1) must not crash G.degree or split fittings."""
+    from app.models import NodeFittingConfig
+    params = CalculationParameters(spare_margin_pct=0.0)
+    branches = [
+        Branch(branch_id="BR_1", node_from="MCC_1", node_to="JB_1", level="Level 1", length_m=10.0),
+        Branch(branch_id="BR_2", node_from="jb_1", node_to="MTR_1", level="Level 1", length_m=10.0),
+    ]
+    cables = [
+        Cable(cable_tag="C1", source_node="MCC_1", dest_node="MTR_1", cable_type="power", od_mm=20.0, count=1)
+    ]
+    node_fittings = {
+        "jb_1": NodeFittingConfig(node_id="jb_1", include_cover=True)
+    }
+    resp = solve_routing_and_sizing(params, branches, cables, node_fittings=node_fittings)
+    assert resp.summary.total_cables_routed == 1
+    jb_nodes = [n for n in resp.nodes if n.node_id.upper() == "JB_1"]
+    assert len(jb_nodes) == 1
+    assert jb_nodes[0].detected_fitting_type == "horizontal_elbow_90"
+    assert jb_nodes[0].include_cover is True
+
+
+def test_conduit_branch_inherits_default_conduit_type_when_omitted():
+    """Bug #11: Branch with conduit_type=None must inherit parameters.default_conduit_type."""
+    params = CalculationParameters(default_conduit_type="FMC")
+    branches = [
+        Branch(branch_id="CDT_DEF", node_from="A", node_to="B", raceway_type="conduit", conduit_type=None, length_m=6.0)
+    ]
+    cables = [
+        Cable(cable_tag="C1", source_node="A", dest_node="B", cable_type="power", od_mm=12.0, count=1)
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+    b_res = resp.branches[0]
+    assert b_res.conduit_type == "FMC"
+    assert b_res.recommended_support_span_m == 1.5
+    assert "FMC" in (b_res.conduit_summary or "")
+
+
+def test_custom_od_matching_does_not_hijack_substrings_or_empty_types():
+    """Bug #20: custom_od_by_type must not hijack '12x1.5' with '2x1.5' or '4x50' with '4x5'."""
+    from app.routing_engine import get_effective_cable_od
+    params = CalculationParameters(
+        default_global_od_mm=15.0,
+        custom_od_by_type={"2x1.5": 9.0, "4x5": 12.0, "PROFINET": 7.5},
+    )
+    od_12x15 = get_effective_cable_od(Cable(cable_tag="C1", source_node="A", dest_node="B", cable_type="12x1.5"), params)
+    od_4x50 = get_effective_cable_od(Cable(cable_tag="C2", source_node="A", dest_node="B", cable_type="4x50"), params)
+    od_mm = get_effective_cable_od(Cable(cable_tag="C3", source_node="A", dest_node="B", cable_type="mm"), params)
+    assert od_12x15 == 14.8
+    assert od_4x50 == 32.1
+    assert od_mm == 15.0
+
+
+def test_category_classification_parity_voltage_and_multicore():
+    """Bug #21: Voltage ratings and >7 cores must classify consistently as control."""
+    params = CalculationParameters(spare_margin_pct=0.0)
+    branches = [
+        Branch(branch_id="B_V", node_from="A", node_to="B", length_m=10.0),
+        Branch(branch_id="B_MC", node_from="B", node_to="C", length_m=10.0),
+    ]
+    cables = [
+        Cable(cable_tag="C_V", source_node="A", dest_node="B", cable_type="300/500V Control", od_mm=10.0, count=2),
+        Cable(cable_tag="C_MC", source_node="B", dest_node="C", cable_type="12x2.5", od_mm=16.0, count=2),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+    b_v = next(b for b in resp.branches if b.branch_id == "B_V")
+    b_mc = next(b for b in resp.branches if b.branch_id == "B_MC")
+    assert b_v.control_cables_count == 2 and b_v.power_cables_count == 0
+    assert b_mc.control_cables_count == 2 and b_mc.power_cables_count == 0
+
+
+def test_bom_total_cable_weight_honors_explicit_weight_and_category():
+    """Bug #22: BOM total_cable_weight_kg must use explicit weight_kg_m and cable category."""
+    params = CalculationParameters()
+    branches = [Branch(branch_id="B1", node_from="A", node_to="B", length_m=10.0)]
+    cables = [
+        Cable(cable_tag="C_WT", source_node="A", dest_node="B", cable_type="Custom Heavy", od_mm=20.0, count=1, weight_kg_m=5.0),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+    assert resp.branches[0].cable_load_kg_m == 5.0
+    assert resp.bom.total_cable_weight_kg == 50.0
+
+
+def test_catalog_lookup_strips_voltage_and_skips_multi_quad():
+    """Bug #24: Voltage prefix must not break 4x50 lookup; multi-quad 3x4x0.5 must not match 3x4."""
+    from app.cable_catalog import lookup_catalog_cable_od
+    assert lookup_catalog_cable_od("0.6/1kV 4x50") == 32.1
+    assert lookup_catalog_cable_od("450/750V 1x16") == 9.2
+    assert lookup_catalog_cable_od("3x4x0.5") is None
+
+
+
+
 
 
 

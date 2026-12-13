@@ -8,7 +8,7 @@ import {
   ReducerType,
   NodePortReducer,
 } from '@/lib/types';
-import { FITTING_TYPE_NAMES, REDUCER_TYPE_NAMES, is45DegFitting } from '@/lib/fittings-engine';
+import { FITTING_TYPE_NAMES, REDUCER_TYPE_NAMES, is45DegFitting, computeFittingMultiplierForType } from '@/lib/fittings-engine';
 import {
   FittingIllustration,
   ReducerIllustration,
@@ -72,7 +72,7 @@ export function NodesFittingsTab({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const media = window.matchMedia('(min-width: 1024px)');
+    const media = window.matchMedia('(min-width: 1100px)');
     const update = () => setIsDesktop(media.matches);
     update();
     media.addEventListener('change', update);
@@ -171,11 +171,10 @@ export function NodesFittingsTab({
 
   const handleFittingTypeChange = (node: CalculatedNodeFitting, newType: FittingType) => {
     const existing = nodeConfigs[node.node_id] || { node_id: node.node_id };
-    const is45 = is45DegFitting(newType);
     onChangeNodeConfig(node.node_id, {
       ...existing,
       fitting_type: newType,
-      quantity_multiplier: is45 ? 2 : 1,
+      quantity_multiplier: computeFittingMultiplierForType(newType, node.tiers ?? 1),
       user_override: newType !== node.detected_fitting_type,
     });
   };
@@ -405,43 +404,43 @@ export function NodesFittingsTab({
         </div>
 
         {/* Nodes & Fittings Table */}
-        <div className={isDesktop ? "overflow-visible min-w-full" : "overflow-x-auto min-w-full"}>
+        <div className={isDesktop ? "overflow-visible w-full" : "overflow-x-auto w-full rounded-b-xl"}>
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-100 hover:bg-slate-100 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider whitespace-nowrap">
                 <th
                   style={isDesktop ? { top: `${headerOffset + toolbarHeight}px` } : undefined}
-                  className={cn("bg-slate-100 border-b border-slate-200 py-3 px-4 w-40", isDesktop && "sticky z-10 shadow-xs")}
+                  className={cn("bg-slate-100 border-b border-slate-200 py-2.5 px-3 w-32", isDesktop && "sticky z-10 shadow-xs")}
                 >
                   Node ID &amp; Level
                 </th>
                 <th
                   style={isDesktop ? { top: `${headerOffset + toolbarHeight}px` } : undefined}
-                  className={cn("bg-slate-100 border-b border-slate-200 py-3 px-4 w-64", isDesktop && "sticky z-10 shadow-xs")}
+                  className={cn("bg-slate-100 border-b border-slate-200 py-2.5 px-3 w-44", isDesktop && "sticky z-10 shadow-xs")}
                 >
                   Connected Branches &amp; Sized Widths
                 </th>
                 <th
                   style={isDesktop ? { top: `${headerOffset + toolbarHeight}px` } : undefined}
-                  className={cn("bg-slate-100 border-b border-slate-200 py-3 px-4 w-80", isDesktop && "sticky z-10 shadow-xs")}
+                  className={cn("bg-slate-100 border-b border-slate-200 py-2.5 px-3 w-56", isDesktop && "sticky z-10 shadow-xs")}
                 >
                   Fitting Type (APV Catalog)
                 </th>
                 <th
                   style={isDesktop ? { top: `${headerOffset + toolbarHeight}px` } : undefined}
-                  className={cn("bg-slate-100 border-b border-slate-200 py-3 px-4 w-32", isDesktop && "sticky z-10 shadow-xs")}
+                  className={cn("bg-slate-100 border-b border-slate-200 py-2.5 px-3 w-24", isDesktop && "sticky z-10 shadow-xs")}
                 >
                   Nominal Size
                 </th>
                 <th
                   style={isDesktop ? { top: `${headerOffset + toolbarHeight}px` } : undefined}
-                  className={cn("bg-slate-100 border-b border-slate-200 py-3 px-4", isDesktop && "sticky z-10 shadow-xs")}
+                  className={cn("bg-slate-100 border-b border-slate-200 py-2.5 px-3", isDesktop && "sticky z-10 shadow-xs")}
                 >
                   Port Reducers (In-Line Reductions)
                 </th>
                 <th
                   style={isDesktop ? { top: `${headerOffset + toolbarHeight}px` } : undefined}
-                  className={cn("bg-slate-100 border-b border-slate-200 py-3 px-3 text-right w-16", isDesktop && "sticky z-10 shadow-xs")}
+                  className={cn("bg-slate-100 border-b border-slate-200 py-2.5 px-3 text-right w-16", isDesktop && "sticky z-10 shadow-xs")}
                 >
                   Actions
                 </th>
@@ -467,7 +466,7 @@ export function NodesFittingsTab({
                 return (
                   <tr key={node.node_id} className={idx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70 transition-colors' : 'bg-white hover:bg-slate-50/70 transition-colors'}>
                     {/* Node ID & Level */}
-                    <td className="py-3 px-4 align-top">
+                    <td className="py-2.5 px-3 align-top">
                       <div className="font-mono font-bold text-slate-900 flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-indigo-500" />
                         {node.node_id}
@@ -481,14 +480,14 @@ export function NodesFittingsTab({
                     </td>
 
                     {/* Connected Branches with Sized Widths */}
-                    <td className="py-3 px-4 align-top">
+                    <td className="py-2.5 px-3 align-top">
                       <div className="flex flex-wrap gap-1.5">
-                        {node.connected_branches.map(b => {
+                        {node.connected_branches.map((b, bIdx) => {
                           const isMax = b.width_mm === node.width_mm;
                           return (
                             <div
-                              key={b.branch_id}
-                              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] ${
+                              key={`${b.branch_id}-${b.node_from}-${b.node_to}-${bIdx}`}
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] ${
                                 isMax
                                   ? 'bg-blue-50/80 border-blue-200 text-blue-900 font-medium'
                                   : 'bg-amber-50/80 border-amber-200 text-amber-900'
@@ -500,7 +499,7 @@ export function NodesFittingsTab({
                                   isMax ? 'bg-blue-200/70 text-blue-800' : 'bg-amber-200/70 text-amber-800'
                                 }`}
                               >
-                                {b.width_mm} mm
+                                {(b.tiers ?? 1) > 1 ? `${b.tiers}× ${b.width_mm} mm` : `${b.width_mm} mm`}
                               </span>
                               <span className="text-[9px] text-slate-400 capitalize">
                                 {b.branch_type === 'vertical' ? 'vert' : 'horiz'}
@@ -512,49 +511,56 @@ export function NodesFittingsTab({
                     </td>
 
                     {/* Fitting Type with Visual Picture Thumbnail */}
-                    <td className="py-3 px-4 align-top">
-                      <div className="flex items-start gap-2.5">
+                    <td className="py-2.5 px-3 align-top">
+                      <div className="flex items-start gap-2">
                         {/* Picture Thumbnail Card */}
                         <div
                           onClick={() => setInspectNode(node)}
-                          className="w-11 h-11 flex-shrink-0 rounded-lg bg-gradient-to-b from-slate-50 to-slate-100 border border-slate-200 hover:border-indigo-400 hover:shadow-md cursor-pointer transition-all flex items-center justify-center p-1 group relative shadow-2xs"
+                          className="w-9 h-9 flex-shrink-0 rounded-lg bg-gradient-to-b from-slate-50 to-slate-100 border border-slate-200 hover:border-indigo-400 hover:shadow-md cursor-pointer transition-all flex items-center justify-center p-0.5 group relative shadow-2xs"
                           title="Click to inspect 3D engineering diagram"
                         >
-                          <FittingIllustration type={effectiveFittingType} size={36} />
+                          <FittingIllustration type={effectiveFittingType} size={28} />
                           <div className="absolute inset-0 bg-indigo-600/10 rounded-lg opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                            <Eye className="w-3.5 h-3.5 text-indigo-700" />
+                            <Eye className="w-3 h-3 text-indigo-700" />
                           </div>
                         </div>
 
                         {/* Dropdown & Metadata */}
-                        <div className="space-y-1.5 flex-1 min-w-[200px]">
+                        <div className="space-y-1 flex-1 min-w-0">
                           <FittingSelectDropdown
                             value={effectiveFittingType}
                             onChange={newType => handleFittingTypeChange(node, newType)}
-                            className="w-full"
+                            className="w-full h-8 text-xs"
                           />
 
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1">
                             {isOverridden ? (
-                              <Badge variant="outline" className="text-[9px] bg-amber-50 text-amber-700 border-amber-300">
+                              <Badge variant="outline" className="text-[9px] px-1 py-0 bg-amber-50 text-amber-700 border-amber-300">
                                 Manual Override
                               </Badge>
                             ) : (
-                              <Badge variant="outline" className="text-[9px] bg-slate-100 text-slate-600 border-slate-200">
+                              <Badge variant="outline" className="text-[9px] px-1 py-0 bg-slate-100 text-slate-600 border-slate-200">
                                 Auto-Detected
+                              </Badge>
+                            )}
+
+                            {/* Multi-Tier Multiplier Indicator */}
+                            {(node.tiers ?? 1) > 1 && (
+                              <Badge variant="outline" className="text-[9px] px-1 py-0 bg-indigo-100 text-indigo-800 border-indigo-300 font-bold">
+                                {node.tiers}&times; Tiers ({qtyMultiplier} pcs)
                               </Badge>
                             )}
 
                             {/* 45 Degree Pair Multiplier Indicator */}
                             {is45 && (
-                              <Badge variant="outline" className="text-[9px] bg-amber-100 text-amber-800 border-amber-300 font-bold">
+                              <Badge variant="outline" className="text-[9px] px-1 py-0 bg-amber-100 text-amber-800 border-amber-300 font-bold">
                                 2× Pair ({qtyMultiplier} pcs)
                               </Badge>
                             )}
 
                             {/* Cover Checkbox if fitting has cover in catalog */}
                             {hasCoverInCatalog && (
-                              <label className="inline-flex items-center gap-1 text-[10px] text-slate-600 cursor-pointer select-none bg-slate-50 px-1.5 py-0.5 rounded border border-slate-200 hover:bg-slate-100">
+                              <label className="inline-flex items-center gap-1 text-[10px] text-slate-600 cursor-pointer select-none bg-slate-50 px-1 py-0.5 rounded border border-slate-200 hover:bg-slate-100">
                                 <input
                                   type="checkbox"
                                   checked={nodeConfig?.include_cover !== undefined ? nodeConfig.include_cover : (node.include_cover || false)}
@@ -570,7 +576,7 @@ export function NodesFittingsTab({
                               className="text-[10px] text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5 ml-auto"
                               title="Inspect fitting illustration & specification"
                             >
-                              <Eye className="w-3 h-3" />
+                              <Eye className="w-2.5 h-2.5" />
                               <span>Inspect</span>
                             </button>
                           </div>
@@ -579,14 +585,14 @@ export function NodesFittingsTab({
                     </td>
 
                     {/* Nominal Fitting Size */}
-                    <td className="py-3 px-4 align-top">
+                    <td className="py-2.5 px-3 align-top">
                       {effectiveFittingType !== 'none' ? (
                         <div>
                           <div className="font-mono font-bold text-slate-900 text-xs">
                             {node.width_mm} &times; {node.height_mm} mm
                           </div>
                           <div className="text-[10px] text-slate-400 mt-0.5">
-                            Max Branch: <strong>{node.width_mm} mm</strong>
+                            Max: <strong>{node.width_mm} mm</strong>
                           </div>
                         </div>
                       ) : (
@@ -595,32 +601,32 @@ export function NodesFittingsTab({
                     </td>
 
                     {/* Port Reducers with Visual Thumbnail */}
-                    <td className="py-3 px-4 align-top">
+                    <td className="py-2.5 px-3 align-top">
                       {effectiveFittingType === 'none' ? (
                         <span className="text-slate-400 italic text-[11px]">No fitting installed</span>
                       ) : !hasReducers ? (
-                        <div className="inline-flex items-center gap-1 text-[11px] text-emerald-700 bg-emerald-50 px-2 py-1 rounded border border-emerald-200 font-medium">
+                        <div className="inline-flex items-center gap-1 text-[11px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 font-medium">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                           Equal Width Ports (No Reducers)
                         </div>
                       ) : (
                         <div className="space-y-1.5">
-                          {reducerList.map(reducer => {
+                          {reducerList.map((reducer, rIdx) => {
                             const redCfg = nodeConfig?.reducers?.[reducer.branch_id];
                             const isRedEnabled = redCfg?.enabled !== undefined ? redCfg.enabled : reducer.enabled;
                             const redType = redCfg?.reducer_type || reducer.reducer_type;
 
                             return (
                               <div
-                                key={reducer.branch_id}
-                                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-1.5 rounded border text-[11px] ${
+                                key={`${reducer.branch_id}-${rIdx}`}
+                                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 p-1 rounded border text-[11px] ${
                                   isRedEnabled
                                     ? 'bg-amber-50/60 border-amber-200/80 text-amber-900'
                                     : 'bg-slate-50 border-slate-200 text-slate-400 line-through'
                                 }`}
                               >
-                                <div className="flex items-center gap-2">
-                                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                                <div className="flex items-center gap-1.5">
+                                  <label className="flex items-center gap-1 cursor-pointer select-none">
                                     <input
                                       type="checkbox"
                                       checked={isRedEnabled}
@@ -632,25 +638,25 @@ export function NodesFittingsTab({
 
                                   {/* Reducer Visual Thumbnail Picture */}
                                   <div
-                                    className="w-7 h-7 flex-shrink-0 bg-white rounded border border-amber-200 flex items-center justify-center p-0.5 shadow-2xs"
+                                    className="w-6 h-6 flex-shrink-0 bg-white rounded border border-amber-200 flex items-center justify-center p-0.5 shadow-2xs"
                                     title={`${redType} diagram`}
                                   >
-                                    <ReducerIllustration type={redType} size={24} />
+                                    <ReducerIllustration type={redType} size={20} />
                                   </div>
 
-                                  <span className="font-bold text-[11px]">
+                                  <span className="font-bold text-[10px]">
                                     {reducer.from_width_mm} &rarr; {reducer.to_width_mm} mm
                                   </span>
                                 </div>
 
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1">
                                   <ReducerSelectDropdown
                                     disabled={!isRedEnabled}
                                     value={redType}
                                     onChange={newGeom =>
                                       handleReducerGeometryChange(node, reducer.branch_id, newGeom)
                                     }
-                                    className="w-48"
+                                    className="w-36 text-[10px]"
                                   />
                                 </div>
                               </div>
@@ -661,7 +667,7 @@ export function NodesFittingsTab({
                     </td>
 
                     {/* Actions */}
-                    <td className="py-3 px-3 align-top text-right">
+                    <td className="py-2.5 px-3 align-top text-right">
                       {isOverridden && (
                         <Button
                           variant="ghost"

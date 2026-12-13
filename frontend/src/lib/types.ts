@@ -3,6 +3,8 @@ export type CableCategory = 'power' | 'control' | 'signal' | 'data' | 'bus';
 export type CableFormation = 'trefoil' | 'flat_touching' | 'flat_spaced';
 
 export type BranchOrientation = 'horizontal' | 'vertical';
+export type RacewayType = 'tray' | 'conduit';
+export type ConduitType = 'EMT' | 'RGS' | 'PVC' | 'FMC';
 
 export type FittingType =
   | 'horizontal_tee'
@@ -32,6 +34,7 @@ export interface NodePortReducer {
   height_mm: number;
   reducer_type: ReducerType;
   enabled: boolean;
+  quantity?: number;
 }
 
 export interface NodeFittingConfig {
@@ -53,6 +56,7 @@ export interface ConnectedBranchInfo {
   width_mm: number;
   height_mm: number;
   length_m: number;
+  tiers?: number;
 }
 
 export interface CalculatedNodeFitting {
@@ -64,6 +68,7 @@ export interface CalculatedNodeFitting {
   user_override: boolean;
   width_mm: number; // adapted to max branch width
   height_mm: number;
+  tiers?: number;
   reducers: Record<string, NodePortReducer>;
   include_cover?: boolean;
   quantity_multiplier?: number;
@@ -89,6 +94,13 @@ export interface CalculationParameters {
   structural_safety_margin_pct?: number;
   tray_sheet_thickness_mm?: number;
   default_mounting_type?: SupportMountingType;
+  default_conduit_type?: ConduitType;
+  max_tray_width_mm?: number;
+}
+
+export interface Point {
+  x: number;
+  y: number;
 }
 
 export interface Branch {
@@ -97,10 +109,16 @@ export interface Branch {
   node_to: string;
   level: string;
   branch_type: BranchOrientation;
+  raceway_type?: RacewayType;
+  conduit_type?: ConduitType;
   length_m: number;
+  extra_cable_m?: number;
   tray_height_mm?: number;
   mounting_type?: SupportMountingType;
   weight_override_kg_m?: number;
+  is_manual_length?: boolean;
+  waypoints?: Point[];
+  badge_offset?: Point;
 }
 
 export interface Cable {
@@ -133,12 +151,28 @@ export interface CableRoutedDetail {
   total_weight_kg?: number;
 }
 
+export interface ConduitSizingItem {
+  category: string;
+  conduit_type: string;
+  trade_size: string;
+  quantity: number;
+  cable_count: number;
+  cable_area_mm2: number;
+  internal_area_mm2: number;
+  nec_limit_pct: number;
+  fill_pct: number;
+}
+
 export interface BranchSizingResult {
   branch_id: string;
   node_from: string;
   node_to: string;
   level: string;
   branch_type: string;
+  raceway_type?: RacewayType;
+  conduit_type?: ConduitType | null;
+  conduits?: ConduitSizingItem[];
+  conduit_summary?: string | null;
   length_m: number;
   tray_height_mm: number;
   cable_count: number;
@@ -151,6 +185,7 @@ export interface BranchSizingResult {
   barrier_width_mm: number;
   calculated_width_mm: number;
   recommended_commercial_width_mm: number;
+  tray_tiers?: number;
   fill_ratio_pct: number;
   cables_routed: string[];
   cables_detail?: CableRoutedDetail[];
@@ -179,6 +214,7 @@ export interface CableRoutingResult {
   unrouted_reason?: string | null;
   source_panel?: string;
   dest_panel?: string;
+  weight_kg_m?: number;
 }
 
 export interface CalculationSummary {
@@ -189,6 +225,7 @@ export interface CalculationSummary {
   max_fill_pct: number;
   total_cable_length_routed_m: number;
   total_tray_length_m: number;
+  total_conduit_length_m?: number;
   overfilled_branches_count: number;
 }
 
@@ -207,9 +244,18 @@ export interface TrayBomItem {
   branch_count: number;
 }
 
+export interface ConduitBomItem {
+  conduit_type: string;
+  trade_size: string;
+  total_length_m: number;
+  sticks_3m: number;
+  branch_count: number;
+  notes: string;
+}
+
 export interface AccessoryBomItem {
   item_name: string;
-  category: 'Coupler' | 'Support' | 'Divider' | 'Hardware';
+  category: 'Coupler' | 'Support' | 'Divider' | 'Hardware' | 'Conduit Fitting' | 'Conduit Support';
   description: string;
   quantity: number;
   unit: string;
@@ -242,12 +288,15 @@ export interface ReducerBomItem {
 
 export interface BillOfMaterials {
   trays: TrayBomItem[];
+  conduits?: ConduitBomItem[];
   accessories: AccessoryBomItem[];
   cables_summary: CableBomItem[];
   fittings?: FittingBomItem[];
   reducers?: ReducerBomItem[];
   total_tray_length_m: number;
   total_sections_3m: number;
+  total_conduit_length_m?: number;
+  total_conduit_sticks_3m?: number;
   total_cable_length_m: number;
   total_fittings_count?: number;
   total_reducers_count?: number;
@@ -300,6 +349,31 @@ export interface CableCatalogItem {
   current_air_a?: number | null;
 }
 
+export interface LevelPlanMetadata {
+  level: string;
+  fileName: string;
+  pageNumber: number;
+  pixelsPerMeter: number;
+  calibrationPoints?: [{ x: number; y: number }, { x: number; y: number }];
+  knownDistanceM: number;
+  imageWidth: number;
+  imageHeight: number;
+  rotation?: number; // 0, 90, 180, 270 degrees clockwise
+  referenceOrigin?: { x: number; y: number }; // Common structural origin (e.g. Grid A-1) for cross-level riser alignment
+  order?: number; // Custom display order in level select menu
+  defaultElevationM?: number; // Default tray elevation (in meters) for nodes on this level
+  lastAddedNodeId?: string; // Last node identifier added on this level
+}
+
+export interface NodeCanvasPosition {
+  x: number; // intrinsic drawing pixels
+  y: number; // intrinsic drawing pixels
+  level: string;
+  elevation_m?: number;
+  parent_node_id?: string; // Parent tray node ID when this node is a grouped equipment drop
+  label_offset?: { x: number; y: number }; // Custom offset from node center for draggable node label
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -314,6 +388,8 @@ export interface Project {
   cables: Cable[];
   node_fittings?: Record<string, NodeFittingConfig>;
   latest_calculation?: CalculationResponse | null;
+  floor_plans?: Record<string, LevelPlanMetadata>;
+  node_positions?: Record<string, NodeCanvasPosition>;
 }
 
 export interface ColumnMappingConfig {
