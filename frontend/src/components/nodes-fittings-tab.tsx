@@ -8,7 +8,7 @@ import {
   ReducerType,
   NodePortReducer,
 } from '@/lib/types';
-import { FITTING_TYPE_NAMES, REDUCER_TYPE_NAMES, is45DegFitting } from '@/lib/fittings-engine';
+import { FITTING_TYPE_NAMES, REDUCER_TYPE_NAMES, is45DegFitting, computeFittingMultiplierForType } from '@/lib/fittings-engine';
 import {
   FittingIllustration,
   ReducerIllustration,
@@ -171,11 +171,10 @@ export function NodesFittingsTab({
 
   const handleFittingTypeChange = (node: CalculatedNodeFitting, newType: FittingType) => {
     const existing = nodeConfigs[node.node_id] || { node_id: node.node_id };
-    const is45 = is45DegFitting(newType);
     onChangeNodeConfig(node.node_id, {
       ...existing,
       fitting_type: newType,
-      quantity_multiplier: is45 ? 2 : 1,
+      quantity_multiplier: computeFittingMultiplierForType(newType, node.tiers ?? 1),
       user_override: newType !== node.detected_fitting_type,
     });
   };

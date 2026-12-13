@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -41,6 +41,7 @@ interface MappingModalProps {
   onImportComplete: (cables: Cable[], branches: Branch[]) => void;
   defaultTrayHeight: number;
   parameters?: CalculationParameters;
+  initialScope?: 'both' | 'cables_only' | 'branches_only';
 }
 
 export function MappingModal({
@@ -49,10 +50,12 @@ export function MappingModal({
   onImportComplete,
   defaultTrayHeight,
   parameters,
+  initialScope = 'both',
 }: MappingModalProps) {
-  const [importScope, setImportScope] = useState<'both' | 'cables_only' | 'branches_only'>('both');
+  const [importScope, setImportScope] = useState<'both' | 'cables_only' | 'branches_only'>(initialScope);
   const [uploadMode, setUploadMode] = useState<'single' | 'separate'>('single');
   const [activeStep, setActiveStep] = useState<'upload' | 'sheets' | 'mapping' | 'types'>('upload');
+  const [parseError, setParseError] = useState<string | null>(null);
 
   // Single file mode
   const [fileName, setFileName] = useState<string>('');
@@ -83,6 +86,7 @@ export function MappingModal({
     cableSizeCol: '',
     cableOdCol: '',
     cableCountCol: '',
+    cableWeightCol: '',
   });
 
   // IEC 81346 smart node normalization
@@ -98,62 +102,103 @@ export function MappingModal({
     branchTypeCol: '',
     branchLengthCol: '',
     branchHeightCol: '',
+    branchMountingCol: '',
+    branchWeightOverrideCol: '',
   });
 
   // Type normalization
   const [uniqueRawTypes, setUniqueRawTypes] = useState<string[]>([]);
   const [typeCategoryMap, setTypeCategoryMap] = useState<Record<string, CableCategory>>({});
 
+  useEffect(() => {
+    if (isOpen) {
+      setImportScope(initialScope || 'both');
+      setActiveStep('upload');
+      setParseError(null);
+      setFileName('');
+      setSheetNames([]);
+      setSheetsData({});
+      setCablesFileName('');
+      setBranchesFileName('');
+      setCablesSheetNames([]);
+      setBranchesSheetNames([]);
+      setCablesSheetsData({});
+      setBranchesSheetsData({});
+      setCablesSheet('');
+      setBranchesSheet('');
+      setUniqueRawTypes([]);
+      setTypeCategoryMap({});
+    }
+  }, [isOpen, initialScope]);
+
   // 1. Single Workbook Upload
   const handleSingleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploadedFile = e.target.files?.[0];
+    e.target.value = '';
     if (!uploadedFile) return;
 
-    setFileName(uploadedFile.name);
-    const buffer = await uploadedFile.arrayBuffer();
-    const parsed = parseExcelFile(buffer);
+    setParseError(null);
+    try {
+      const buffer = await uploadedFile.arrayBuffer();
+      const parsed = parseExcelFile(buffer);
 
-    setSheetNames(parsed.sheetNames);
-    setSheetsData(parsed.sheets);
+      setFileName(uploadedFile.name);
+      setSheetNames(parsed.sheetNames);
+      setSheetsData(parsed.sheets);
 
-    const lowerSheets = parsed.sheetNames.map(s => s.toLowerCase());
-    const cIdx = lowerSheets.findIndex(s => s.includes('cable') || s.includes('wire'));
-    const bIdx = lowerSheets.findIndex(s => s.includes('branch') || s.includes('tray') || s.includes('route'));
+      const lowerSheets = parsed.sheetNames.map(s => s.toLowerCase());
+      const cIdx = lowerSheets.findIndex(s => s.includes('cable') || s.includes('wire'));
+      const bIdx = lowerSheets.findIndex(s => s.includes('branch') || s.includes('tray') || s.includes('route'));
 
-    const selCables = cIdx !== -1 ? parsed.sheetNames[cIdx] : parsed.sheetNames[0] || '';
-    const selBranches = bIdx !== -1 ? parsed.sheetNames[bIdx] : (parsed.sheetNames[1] || parsed.sheetNames[0] || '');
+      const selCables = cIdx !== -1 ? parsed.sheetNames[cIdx] : parsed.sheetNames[0] || '';
+      const selBranches = bIdx !== -1 ? parsed.sheetNames[bIdx] : (parsed.sheetNames[1] || parsed.sheetNames[0] || '');
 
-    setCablesSheet(selCables);
-    setBranchesSheet(selBranches);
+      setCablesSheet(selCables);
+      setBranchesSheet(selBranches);
 
-    setActiveStep('sheets');
+      setActiveStep('sheets');
+    } catch (err: any) {
+      setParseError(err?.message || 'Failed to parse workbook. Ensure it is a valid .xlsx, .xls, or .csv file.');
+    }
   };
 
   // 2. Separate Files Upload
   const handleCablesFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploadedFile = e.target.files?.[0];
+    e.target.value = '';
     if (!uploadedFile) return;
 
-    setCablesFileName(uploadedFile.name);
-    const buffer = await uploadedFile.arrayBuffer();
-    const parsed = parseExcelFile(buffer);
+    setParseError(null);
+    try {
+      const buffer = await uploadedFile.arrayBuffer();
+      const parsed = parseExcelFile(buffer);
 
-    setCablesSheetNames(parsed.sheetNames);
-    setCablesSheetsData(parsed.sheets);
-    setCablesSheet(parsed.sheetNames[0] || '');
+      setCablesFileName(uploadedFile.name);
+      setCablesSheetNames(parsed.sheetNames);
+      setCablesSheetsData(parsed.sheets);
+      setCablesSheet(parsed.sheetNames[0] || '');
+    } catch (err: any) {
+      setParseError(err?.message || 'Failed to parse cables workbook.');
+    }
   };
 
   const handleBranchesFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploadedFile = e.target.files?.[0];
+    e.target.value = '';
     if (!uploadedFile) return;
 
-    setBranchesFileName(uploadedFile.name);
-    const buffer = await uploadedFile.arrayBuffer();
-    const parsed = parseExcelFile(buffer);
+    setParseError(null);
+    try {
+      const buffer = await uploadedFile.arrayBuffer();
+      const parsed = parseExcelFile(buffer);
 
-    setBranchesSheetNames(parsed.sheetNames);
-    setBranchesSheetsData(parsed.sheets);
-    setBranchesSheet(parsed.sheetNames[0] || '');
+      setBranchesFileName(uploadedFile.name);
+      setBranchesSheetNames(parsed.sheetNames);
+      setBranchesSheetsData(parsed.sheets);
+      setBranchesSheet(parsed.sheetNames[0] || '');
+    } catch (err: any) {
+      setParseError(err?.message || 'Failed to parse branches workbook.');
+    }
   };
 
   const getActiveCablesData = (): any[][] => {
@@ -168,6 +213,18 @@ export function MappingModal({
       return branchesSheetsData[branchesSheet] || [];
     }
     return sheetsData[branchesSheet] || [];
+  };
+
+  const getCablesPreviewHeaders = (): string[] => {
+    const data = getActiveCablesData();
+    if (!data || data.length === 0) return [];
+    return data[0].map((h, idx) => String(h || '').trim() || `Col ${idx + 1}`);
+  };
+
+  const getBranchesPreviewHeaders = (): string[] => {
+    const data = getActiveBranchesData();
+    if (!data || data.length === 0) return [];
+    return data[0].map((h, idx) => String(h || '').trim() || `Col ${idx + 1}`);
   };
 
   const getCablesHeaders = (): string[] => {
@@ -241,16 +298,9 @@ export function MappingModal({
           if (cVal && sizeMatch) {
             rowType = `${cVal}x${sizeMatch[1]}`;
           }
-        } else if (coresIdx === -1 && sizeIdx !== -1 && countIdx !== -1) {
-          const cVal = row[countIdx] !== undefined ? String(row[countIdx]).trim() : '';
-          const sVal = row[sizeIdx] !== undefined
-            ? String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim()
-            : '';
-          const cNum = parseInt(cVal, 10);
-          const sNum = parseFloat(sVal);
-          if (!isNaN(cNum) && cNum >= 1 && cNum <= 12 && !isNaN(sNum) && sNum > 0) {
-            rowType = `${cNum}x${sVal}`;
-          }
+        } else if (sizeIdx !== -1 && !rowType) {
+          const sVal = row[sizeIdx] !== undefined ? String(row[sizeIdx]).trim() : '';
+          if (sVal) rowType = sVal;
         }
 
         if (!rowType) continue;
@@ -394,6 +444,11 @@ export function MappingModal({
         {/* STEP 1: Upload */}
         {activeStep === 'upload' && (
           <div className="space-y-4">
+            {parseError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                {parseError}
+              </div>
+            )}
             {/* Import Target Scope Selector */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
               <span className="text-xs font-bold text-slate-700">What would you like to upload?</span>
@@ -598,7 +653,7 @@ export function MappingModal({
                   <table className="w-full border-collapse">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200">
-                        {getCablesHeaders().map((h, i) => (
+                        {getCablesPreviewHeaders().map((h, i) => (
                           <th key={i} className="p-2 text-left font-semibold text-slate-600">
                             {h}
                           </th>
@@ -606,18 +661,21 @@ export function MappingModal({
                       </tr>
                     </thead>
                     <tbody>
-                      {getPreviewRows(getActiveCablesData()).map((row, rIdx) => (
-                        <tr
-                          key={rIdx}
-                          className={`border-b border-slate-100 ${rIdx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50/70'}`}
-                        >
-                          {row.map((cell: any, cIdx: number) => (
-                            <td key={cIdx} className="p-2 text-slate-700 whitespace-nowrap">
-                              {String(cell ?? '')}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
+                      {getPreviewRows(getActiveCablesData()).map((row, rIdx) => {
+                        const colCount = getCablesPreviewHeaders().length;
+                        return (
+                          <tr
+                            key={rIdx}
+                            className={`border-b border-slate-100 ${rIdx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50/70'}`}
+                          >
+                            {Array.from({ length: colCount }).map((_, cIdx) => (
+                              <td key={cIdx} className="p-2 text-slate-700 whitespace-nowrap">
+                                {String(row[cIdx] ?? '')}
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -640,7 +698,7 @@ export function MappingModal({
                   <table className="w-full border-collapse">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200">
-                        {getBranchesHeaders().map((h, i) => (
+                        {getBranchesPreviewHeaders().map((h, i) => (
                           <th key={i} className="p-2 text-left font-semibold text-slate-600">
                             {h}
                           </th>
@@ -648,18 +706,21 @@ export function MappingModal({
                       </tr>
                     </thead>
                     <tbody>
-                      {getPreviewRows(getActiveBranchesData()).map((row, rIdx) => (
-                        <tr
-                          key={rIdx}
-                          className={`border-b border-slate-100 ${rIdx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50/70'}`}
-                        >
-                          {row.map((cell: any, cIdx: number) => (
-                            <td key={cIdx} className="p-2 text-slate-700 whitespace-nowrap">
-                              {String(cell ?? '')}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
+                      {getPreviewRows(getActiveBranchesData()).map((row, rIdx) => {
+                        const colCount = getBranchesPreviewHeaders().length;
+                        return (
+                          <tr
+                            key={rIdx}
+                            className={`border-b border-slate-100 ${rIdx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50/70'}`}
+                          >
+                            {Array.from({ length: colCount }).map((_, cIdx) => (
+                              <td key={cIdx} className="p-2 text-slate-700 whitespace-nowrap">
+                                {String(row[cIdx] ?? '')}
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -910,11 +971,42 @@ export function MappingModal({
                       </select>
                     </div>
 
-                    <div className="flex items-center gap-2 px-3 py-2 bg-white/80 border border-slate-200 rounded-md text-[11px] text-slate-500 self-end h-9">
-                      <Sparkles className="h-3.5 w-3.5 text-blue-500 shrink-0" />
-                      <span className="leading-tight">
-                        Optional if cores &amp; size are already inside Cable Spec (e.g. 4x1.5).
-                      </span>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between h-5 text-xs">
+                        <label className="font-semibold text-slate-700">
+                          Parallel Runs / Qty:
+                        </label>
+                        <span className="text-[10px] text-slate-400 font-normal">(Default: 1)</span>
+                      </div>
+                      <select
+                        value={cableMappings.cableCountCol}
+                        onChange={e => setCableMappings({ ...cableMappings, cableCountCol: e.target.value })}
+                        className="w-full h-9 rounded-md border border-slate-300 px-2.5 py-1.5 bg-white text-xs text-slate-800 shadow-2xs hover:border-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors cursor-pointer"
+                      >
+                        <option value="">-- Default (1) --</option>
+                        {getCablesHeaders().map(h => (
+                          <option key={h} value={h}>{h}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between h-5 text-xs">
+                        <label className="font-semibold text-slate-700">
+                          Cable Weight (kg/m or kg/km):
+                        </label>
+                        <span className="text-[10px] text-slate-400 font-normal">(Optional)</span>
+                      </div>
+                      <select
+                        value={cableMappings.cableWeightCol}
+                        onChange={e => setCableMappings({ ...cableMappings, cableWeightCol: e.target.value })}
+                        className="w-full h-9 rounded-md border border-slate-300 px-2.5 py-1.5 bg-white text-xs text-slate-800 shadow-2xs hover:border-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors cursor-pointer"
+                      >
+                        <option value="">-- Auto-Estimate / Catalog --</option>
+                        {getCablesHeaders().map(h => (
+                          <option key={h} value={h}>{h}</option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 </div>
@@ -1116,6 +1208,44 @@ export function MappingModal({
                         className="w-full h-9 rounded-md border border-slate-300 px-2.5 py-1.5 bg-white text-xs text-slate-800 shadow-2xs hover:border-slate-400 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors cursor-pointer"
                       >
                         <option value="">-- Horizontal / Vertical --</option>
+                        {getBranchesHeaders().map(h => (
+                          <option key={h} value={h}>{h}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between h-5 text-xs">
+                        <label className="font-semibold text-slate-700">
+                          Mounting Style:
+                        </label>
+                        <span className="text-[10px] text-slate-400 font-normal">(Optional)</span>
+                      </div>
+                      <select
+                        value={branchMappings.branchMountingCol}
+                        onChange={e => setBranchMappings({ ...branchMappings, branchMountingCol: e.target.value })}
+                        className="w-full h-9 rounded-md border border-slate-300 px-2.5 py-1.5 bg-white text-xs text-slate-800 shadow-2xs hover:border-slate-400 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors cursor-pointer"
+                      >
+                        <option value="">-- Project Default --</option>
+                        {getBranchesHeaders().map(h => (
+                          <option key={h} value={h}>{h}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between h-5 text-xs">
+                        <label className="font-semibold text-slate-700">
+                          Weight Override (kg/m):
+                        </label>
+                        <span className="text-[10px] text-slate-400 font-normal">(Optional)</span>
+                      </div>
+                      <select
+                        value={branchMappings.branchWeightOverrideCol}
+                        onChange={e => setBranchMappings({ ...branchMappings, branchWeightOverrideCol: e.target.value })}
+                        className="w-full h-9 rounded-md border border-slate-300 px-2.5 py-1.5 bg-white text-xs text-slate-800 shadow-2xs hover:border-slate-400 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors cursor-pointer"
+                      >
+                        <option value="">-- Auto-Calculate --</option>
                         {getBranchesHeaders().map(h => (
                           <option key={h} value={h}>{h}</option>
                         ))}

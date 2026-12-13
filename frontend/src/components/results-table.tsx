@@ -39,9 +39,10 @@ interface ResultsTableProps {
   data: BranchSizingResult[];
   onExportExcel: () => void;
   isExporting?: boolean;
+  structuralSafetyMarginPct?: number;
 }
 
-export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableProps) {
+export function ResultsTable({ data, onExportExcel, isExporting, structuralSafetyMarginPct = 15 }: ResultsTableProps) {
   const [globalFilter, setGlobalFilter] = useState('');
   const [levelFilter, setLevelFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -559,108 +560,133 @@ export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableP
                       <TableCell colSpan={columns.length} className="p-4">
                         <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-inner space-y-3">
                           {/* Structural Loading & Support Analysis Card */}
-                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-                            <div>
-                              <span className="text-[10px] text-slate-500 block uppercase font-medium">Cables Weight</span>
-                              <strong className="text-slate-800 font-mono">{row.original.cable_load_kg_m ?? 0} kg/m</strong>
-                            </div>
-                            <div>
-                              <span className="text-[10px] text-slate-500 block uppercase font-medium">Tray Steel Weight</span>
-                              <strong className="text-slate-800 font-mono">{row.original.tray_dead_load_kg_m ?? 0} kg/m</strong>
-                            </div>
-                            <div>
-                              <span className="text-[10px] text-slate-500 block uppercase font-medium">Design Load (+15%)</span>
-                              <strong className="text-indigo-700 font-mono">{row.original.total_load_kg_m ?? 0} kg/m</strong>
-                            </div>
-                            <div>
-                              <span className="text-[10px] text-slate-500 block uppercase font-medium">Safe Span (IEC 61537)</span>
-                              <strong className="text-emerald-700 font-mono">{row.original.recommended_support_span_m ?? 2.0} m</strong>
-                            </div>
-                            <div>
-                              <span className="text-[10px] text-slate-500 block uppercase font-medium">Supports ({row.original.support_mounting_type === 'wall_cantilever' ? 'Wall' : 'Ceiling'})</span>
-                              <strong className="text-amber-700 font-mono">{row.original.supports_count ?? 1} pcs</strong>
-                              <span className="text-[10px] text-slate-400 ml-1">({row.original.load_utilization_pct ?? 0}% util)</span>
-                            </div>
-                          </div>
+                          {(() => {
+                            const isConduit = row.original.raceway_type === 'conduit';
+                            return (
+                              <>
+                                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                                  <div>
+                                    <span className="text-[10px] text-slate-500 block uppercase font-medium">Cables Weight</span>
+                                    <strong className="text-slate-800 font-mono">{row.original.cable_load_kg_m ?? 0} kg/m</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] text-slate-500 block uppercase font-medium">
+                                      {isConduit ? 'Conduit Type' : 'Tray Steel Weight'}
+                                    </span>
+                                    <strong className="text-slate-800 font-mono">
+                                      {isConduit ? (row.original.conduit_type || 'EMT') : `${row.original.tray_dead_load_kg_m ?? 0} kg/m`}
+                                    </strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] text-slate-500 block uppercase font-medium">
+                                      Design Load (+{structuralSafetyMarginPct}%)
+                                    </span>
+                                    <strong className="text-indigo-700 font-mono">{row.original.total_load_kg_m ?? 0} kg/m</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] text-slate-500 block uppercase font-medium">
+                                      {isConduit ? 'Clamp Span (NEC)' : 'Safe Span (IEC 61537)'}
+                                    </span>
+                                    <strong className="text-emerald-700 font-mono">{row.original.recommended_support_span_m ?? 2.0} m</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] text-slate-500 block uppercase font-medium">
+                                      {isConduit
+                                        ? 'Conduit Clamps / Straps'
+                                        : `Supports (${row.original.support_mounting_type === 'wall_cantilever' ? 'Wall' : 'Ceiling'})`}
+                                    </span>
+                                    <strong className="text-amber-700 font-mono">{row.original.supports_count ?? 1} pcs</strong>
+                                    {!isConduit && (
+                                      <span className="text-[10px] text-slate-400 ml-1">({row.original.load_utilization_pct ?? 0}% util)</span>
+                                    )}
+                                  </div>
+                                </div>
 
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="font-semibold text-xs text-slate-800 flex items-center gap-1.5">
-                              <Layers className="h-3.5 w-3.5 text-blue-600" />
-                              Cables Routed on Tray [{row.original.branch_id}] ({row.original.cable_count} items)
-                            </span>
-                            <div className="text-[11px] text-slate-500 flex items-center gap-2">
-                              <span>Length: <strong className="font-mono text-slate-700">{row.original.length_m} m</strong></span>
-                              <span>&bull;</span>
-                              <span>Tray Side Height: <strong className="font-mono text-slate-700">{row.original.tray_height_mm} mm</strong></span>
-                            </div>
-                          </div>
+                                <div className="flex items-center justify-between mb-1">
+                                  <span className="font-semibold text-xs text-slate-800 flex items-center gap-1.5">
+                                    <Layers className="h-3.5 w-3.5 text-blue-600" />
+                                    Cables Routed in {isConduit ? 'Conduit' : 'Tray'} [{row.original.branch_id}] ({row.original.cable_count} items)
+                                  </span>
+                                  <div className="text-[11px] text-slate-500 flex items-center gap-2">
+                                    <span>Length: <strong className="font-mono text-slate-700">{row.original.length_m} m</strong></span>
+                                    <span>&bull;</span>
+                                    {isConduit ? (
+                                      <span>Raceway: <strong className="font-mono text-teal-700">{row.original.conduit_summary || row.original.conduit_type || 'EMT'}</strong></span>
+                                    ) : (
+                                      <span>Tray Side Height: <strong className="font-mono text-slate-700">{row.original.tray_height_mm} mm</strong></span>
+                                    )}
+                                  </div>
+                                </div>
 
-                          <div className="overflow-x-auto max-h-56 text-xs">
-                            <table className="w-full text-left border-collapse">
-                              <thead>
-                                <tr className="border-b border-slate-200 text-slate-600 font-semibold bg-slate-50">
-                                  <th className="p-1.5">Cable Tag</th>
-                                  <th className="p-1.5">Source ➔ Dest</th>
-                                  <th className="p-1.5">Category</th>
-                                  <th className="p-1.5">Formation</th>
-                                  <th className="p-1.5 text-right">OD (mm)</th>
-                                  <th className="p-1.5 text-right">Qty</th>
-                                  <th className="p-1.5 text-right">Width (mm)</th>
-                                  <th className="p-1.5 text-right">Weight (kg/m)</th>
-                                  <th className="p-1.5 text-right">Total Wt (kg)</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100">
-                                {row.original.cables_detail && row.original.cables_detail.length > 0 ? (
-                                  row.original.cables_detail.map((cd, idx) => (
-                                    <tr key={idx} className={idx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50/80'}>
-                                      <td className="p-1.5 font-mono font-medium text-slate-900">{cd.cable_tag}</td>
-                                      <td className="p-1.5 text-slate-600">{cd.source_node} ➔ {cd.dest_node}</td>
-                                      <td className="p-1.5">
-                                        <Badge
-                                          variant="outline"
-                                          className={`text-[10px] uppercase ${
-                                            cd.cable_type === 'power'
-                                              ? 'border-amber-300 text-amber-800 bg-amber-50'
-                                              : 'border-blue-300 text-blue-800 bg-blue-50'
-                                          }`}
-                                        >
-                                          {cd.cable_type}
-                                        </Badge>
-                                      </td>
-                                      <td className="p-1.5">
-                                        {cd.formation ? (
-                                          <Badge variant="secondary" className="text-[10px] font-normal">
-                                            {cd.formation === 'trefoil' ? 'Trefoil (Δ)' : cd.formation === 'flat_touching' ? 'Flat Touching' : 'Flat Spaced'}
-                                          </Badge>
-                                        ) : (
-                                          <span className="text-slate-400 text-[11px]">-</span>
-                                        )}
-                                      </td>
-                                      <td className="p-1.5 text-right font-mono">{cd.od_mm}</td>
-                                      <td className="p-1.5 text-right font-mono">{cd.count}</td>
-                                      <td className="p-1.5 text-right font-mono font-semibold text-slate-800">
-                                        {cd.width_contribution_mm} mm
-                                      </td>
-                                      <td className="p-1.5 text-right font-mono text-slate-700">
-                                        {cd.weight_kg_m ?? '-'}
-                                      </td>
-                                      <td className="p-1.5 text-right font-mono font-semibold text-slate-800">
-                                        {cd.total_weight_kg ? `${cd.total_weight_kg} kg` : '-'}
-                                      </td>
-                                    </tr>
-                                  ))
-                                ) : (
-                                  row.original.cables_routed.map((tag, idx) => (
-                                    <tr key={idx} className="hover:bg-slate-50">
-                                      <td className="p-1.5 font-mono font-medium text-slate-900">{tag}</td>
-                                      <td colSpan={8} className="p-1.5 text-slate-500 italic">Routed via shortest path</td>
-                                    </tr>
-                                  ))
-                                )}
-                              </tbody>
-                            </table>
-                          </div>
+                                <div className="overflow-x-auto max-h-56 text-xs">
+                                  <table className="w-full text-left border-collapse">
+                                    <thead>
+                                      <tr className="border-b border-slate-200 text-slate-600 font-semibold bg-slate-50">
+                                        <th className="p-1.5">Cable Tag</th>
+                                        <th className="p-1.5">Source ➔ Dest</th>
+                                        <th className="p-1.5">Category</th>
+                                        <th className="p-1.5">Formation</th>
+                                        <th className="p-1.5 text-right">OD (mm)</th>
+                                        <th className="p-1.5 text-right">Qty</th>
+                                        <th className="p-1.5 text-right">{isConduit ? 'Area (mm²)' : 'Width (mm)'}</th>
+                                        <th className="p-1.5 text-right">Weight (kg/m)</th>
+                                        <th className="p-1.5 text-right">Total Wt (kg)</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {row.original.cables_detail && row.original.cables_detail.length > 0 ? (
+                                        row.original.cables_detail.map((cd, idx) => (
+                                          <tr key={idx} className={idx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50/80'}>
+                                            <td className="p-1.5 font-mono font-medium text-slate-900">{cd.cable_tag}</td>
+                                            <td className="p-1.5 text-slate-600">{cd.source_node} ➔ {cd.dest_node}</td>
+                                            <td className="p-1.5">
+                                              <Badge
+                                                variant="outline"
+                                                className={`text-[10px] uppercase ${
+                                                  cd.cable_type === 'power'
+                                                    ? 'border-amber-300 text-amber-800 bg-amber-50'
+                                                    : 'border-blue-300 text-blue-800 bg-blue-50'
+                                                }`}
+                                              >
+                                                {cd.cable_type}
+                                              </Badge>
+                                            </td>
+                                            <td className="p-1.5">
+                                              {cd.formation ? (
+                                                <Badge variant="secondary" className="text-[10px] font-normal">
+                                                  {cd.formation === 'trefoil' ? 'Trefoil (Δ)' : cd.formation === 'flat_touching' ? 'Flat Touching' : 'Flat Spaced'}
+                                                </Badge>
+                                              ) : (
+                                                <span className="text-slate-400 text-[11px]">-</span>
+                                              )}
+                                            </td>
+                                            <td className="p-1.5 text-right font-mono">{cd.od_mm}</td>
+                                            <td className="p-1.5 text-right font-mono">{cd.count}</td>
+                                            <td className="p-1.5 text-right font-mono font-semibold text-slate-800">
+                                              {cd.width_contribution_mm} {isConduit ? 'mm²' : 'mm'}
+                                            </td>
+                                            <td className="p-1.5 text-right font-mono text-slate-700">
+                                              {cd.weight_kg_m ?? '-'}
+                                            </td>
+                                            <td className="p-1.5 text-right font-mono font-semibold text-slate-800">
+                                              {cd.total_weight_kg ? `${cd.total_weight_kg} kg` : '-'}
+                                            </td>
+                                          </tr>
+                                        ))
+                                      ) : (
+                                        row.original.cables_routed.map((tag, idx) => (
+                                          <tr key={idx} className="hover:bg-slate-50">
+                                            <td className="p-1.5 font-mono font-medium text-slate-900">{tag}</td>
+                                            <td colSpan={8} className="p-1.5 text-slate-500 italic">Routed via shortest path</td>
+                                          </tr>
+                                        ))
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </>
+                            );
+                          })()}
                         </div>
                       </TableCell>
                     </TableRow>

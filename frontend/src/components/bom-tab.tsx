@@ -56,7 +56,7 @@ export function BomTab({ bom, parameters, onExportExcel, isExporting }: BomTabPr
             </Badge>
           </div>
           <p className="text-xs text-slate-400">
-            Commercial tray section breakdown, installation hardware estimates (@ 1.5m support span), and cable pull lengths.
+            Commercial tray section breakdown, installation hardware (IEC 61537 dynamic support spans), and cable pull lengths.
           </p>
         </div>
 
@@ -162,7 +162,7 @@ export function BomTab({ bom, parameters, onExportExcel, isExporting }: BomTabPr
               </h3>
             </div>
             <Badge variant="outline" className="text-[10px] bg-indigo-950/80 text-indigo-300 border-indigo-700/60">
-              15% Safety Margin Included
+              {parameters?.structural_safety_margin_pct ?? 15}% Safety Margin Included
             </Badge>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-3">

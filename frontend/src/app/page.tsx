@@ -42,7 +42,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { calculateSizingApi, exportExcelApi, downloadSampleTemplateApi } from '@/lib/api';
 import { solveRoutingAndSizingClient } from '@/lib/client-calculator';
 import { lookupCatalogCableOd } from '@/lib/cable-catalog';
-import { createSampleWorkbookBlob, normalizeCableSpec, stripCableSpecUnits } from '@/lib/excel';
+import { createSampleWorkbookBlob, isCableMissingOdSpec } from '@/lib/excel';
 import {
   LayoutDashboard,
   Cable as CableIcon,
@@ -93,6 +93,24 @@ export default function AutoTrayRouterPage() {
 
   const isMountedRef = useRef(false);
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const skipNextSaveRef = useRef(false);
+  const pendingSaveRef = useRef<{ id: string; updates: Partial<Project> } | null>(null);
+  const calcReqIdRef = useRef(0);
+  const calcAbortRef = useRef<AbortController | null>(null);
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (pending) {
+      pendingSaveRef.current = null;
+      updateProjectInDatabase(pending.id, pending.updates)
+        .then(() => calculateProjectInDatabase(pending.id).catch(() => {}))
+        .catch(err => console.error('Failed to flush pending project save:', err));
+    }
+  }, []);
 
   // 1. Initial Load: Check backend SQLite database for existing projects
   useEffect(() => {
@@ -121,6 +139,7 @@ export default function AutoTrayRouterPage() {
   }, []);
 
   const switchActiveProject = (proj: Project) => {
+    skipNextSaveRef.current = true;
     setActiveProject(proj);
     setStoredActiveProjectId(proj.id);
     setParameters(proj.parameters || DEFAULT_PARAMETERS);
@@ -129,36 +148,40 @@ export default function AutoTrayRouterPage() {
     setNodeConfigs(proj.node_fittings || {});
     setFloorPlans(proj.floor_plans || {});
     setNodePositions(proj.node_positions || {});
-    if (proj.latest_calculation) {
-      setCalculationResult(proj.latest_calculation);
-    }
+    setCalculationResult(proj.latest_calculation ?? null);
+    const firstLevel =
+      Object.keys(proj.floor_plans || {})[0] ||
+      proj.branches?.[0]?.level ||
+      'Level 1';
+    setActivePlanLevel(firstLevel);
   };
 
   // 2. Persist project changes whenever parameters, branches, cables, nodeConfigs, floorPlans, or nodePositions update
   useEffect(() => {
     if (!isMountedRef.current || !activeProject) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
 
-    // Immediately cache locally
-    updateStoredProject(activeProject.id, {
+    const updates: Partial<Project> = {
       parameters,
       branches,
       cables,
       node_fittings: nodeConfigs,
       floor_plans: floorPlans,
       node_positions: nodePositions,
-    });
+    };
+
+    // Immediately cache locally
+    updateStoredProject(activeProject.id, updates);
 
     setProjects(prev =>
       prev.map(p =>
         p.id === activeProject.id
           ? {
               ...p,
-              parameters,
-              branches,
-              cables,
-              node_fittings: nodeConfigs,
-              floor_plans: floorPlans,
-              node_positions: nodePositions,
+              ...updates,
               updatedAt: new Date().toISOString(),
             }
           : p
@@ -167,18 +190,14 @@ export default function AutoTrayRouterPage() {
 
     // Debounce sync to backend database (400ms)
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    pendingSaveRef.current = { id: activeProject.id, updates };
+    const targetId = activeProject.id;
     saveTimeoutRef.current = setTimeout(async () => {
+      pendingSaveRef.current = null;
       try {
-        await updateProjectInDatabase(activeProject.id, {
-          parameters,
-          branches,
-          cables,
-          node_fittings: nodeConfigs,
-          floor_plans: floorPlans,
-          node_positions: nodePositions,
-        });
+        await updateProjectInDatabase(targetId, updates);
         // Background sync calculated state into SQLite database without blocking UI
-        calculateProjectInDatabase(activeProject.id).catch(() => {});
+        calculateProjectInDatabase(targetId).catch(() => {});
       } catch (err) {
         console.error('Failed to sync project to database:', err);
       }
@@ -197,31 +216,47 @@ export default function AutoTrayRouterPage() {
 
   // 3. Calculation Runner - always calculates against live in-memory state to avoid stale DB reads
   const runCalculation = useCallback(async () => {
+    const reqId = ++calcReqIdRef.current;
+    calcAbortRef.current?.abort();
+
     if (branches.length === 0 && cables.length === 0) {
+      calcAbortRef.current = null;
       setCalculationResult(null);
+      setIsCalculating(false);
       return;
     }
 
+    const controller = new AbortController();
+    calcAbortRef.current = controller;
     setIsCalculating(true);
     setErrorMessage(null);
     try {
       try {
-        const res = await calculateSizingApi({
-          parameters,
-          branches,
-          cables,
-          node_fittings: nodeConfigs,
-        });
+        const res = await calculateSizingApi(
+          {
+            parameters,
+            branches,
+            cables,
+            node_fittings: nodeConfigs,
+          },
+          controller.signal
+        );
+        if (reqId !== calcReqIdRef.current) return;
         setCalculationResult(res);
-      } catch (backendErr) {
+      } catch (backendErr: any) {
+        if (backendErr?.name === 'AbortError' || reqId !== calcReqIdRef.current) return;
         // Fallback to high-performance client-side graph engine
         const fallbackRes = solveRoutingAndSizingClient(parameters, branches, cables, nodeConfigs);
+        if (reqId !== calcReqIdRef.current) return;
         setCalculationResult(fallbackRes);
       }
     } catch (err: any) {
+      if (reqId !== calcReqIdRef.current) return;
       setErrorMessage(err.message || 'Error occurred while calculating tray sizing.');
     } finally {
-      setIsCalculating(false);
+      if (reqId === calcReqIdRef.current) {
+        setIsCalculating(false);
+      }
     }
   }, [parameters, branches, cables, nodeConfigs]);
 
@@ -274,6 +309,7 @@ export default function AutoTrayRouterPage() {
 
   // Project Management Handlers
   const handleCreateProject = async (name: string, code: string, description: string) => {
+    flushPendingSave();
     const newProj = await createProjectInDatabase(name, code, description, DEFAULT_PARAMETERS);
     const loaded = await fetchProjectsFromDatabase();
     setProjects(loaded);
@@ -283,6 +319,7 @@ export default function AutoTrayRouterPage() {
   };
 
   const handleLoadDemoProject = async () => {
+    flushPendingSave();
     const loaded = await fetchProjectsFromDatabase();
     const demo = loaded.find(p => p.id === 'PRJ_DEMO_01');
     if (demo) {
@@ -427,23 +464,9 @@ export default function AutoTrayRouterPage() {
     if (importedCables.length > 0) setCables(importedCables);
     if (importedBranches.length > 0) setBranches(importedBranches);
 
-    // If any imported cables have missing specs not in rules/catalog, open the MissingSpecOdModal
+    // If any imported cables lack explicit OD, custom rule, and catalog entry, open MissingSpecOdModal
     const customRules = parameters.custom_od_by_type || {};
-    const unconfigured = importedCables.filter(c => {
-      const rawSpec = String(c.cable_type || '').trim();
-      if (!rawSpec) return false;
-      const spec = normalizeCableSpec(rawSpec) || rawSpec;
-      const cleanSpec = stripCableSpecUnits(spec);
-      const hasRule = Boolean(
-        customRules[cleanSpec] ||
-        customRules[spec] ||
-        customRules[rawSpec] ||
-        Object.entries(customRules).find(
-          ([k]) => stripCableSpecUnits(k).toLowerCase() === cleanSpec.toLowerCase()
-        )
-      );
-      return !hasRule && !lookupCatalogCableOd(cleanSpec) && !lookupCatalogCableOd(spec) && !lookupCatalogCableOd(rawSpec);
-    });
+    const unconfigured = importedCables.filter(c => isCableMissingOdSpec(c, customRules));
 
     if (unconfigured.length > 0) {
       setTimeout(() => {
@@ -451,10 +474,6 @@ export default function AutoTrayRouterPage() {
         setIsMissingSpecModalOpen(true);
       }, 400);
     }
-
-    setTimeout(() => {
-      runCalculation();
-    }, 150);
   };
 
   const handleSaveMissingSpecRules = (newRules: Record<string, number>, updatedCables: Cable[]) => {
@@ -463,9 +482,6 @@ export default function AutoTrayRouterPage() {
       custom_od_by_type: newRules,
     }));
     setCables(updatedCables);
-    setTimeout(() => {
-      runCalculation();
-    }, 100);
   };
 
   const isProjectEmpty = branches.length === 0 && cables.length === 0;
@@ -492,6 +508,7 @@ export default function AutoTrayRouterPage() {
         projects={projects}
         activeProject={activeProject}
         onSelectProject={async id => {
+          flushPendingSave();
           const full = await fetchProjectFromDatabase(id);
           const match = projects.find(p => p.id === id);
           if (full) {
@@ -680,6 +697,7 @@ export default function AutoTrayRouterPage() {
               cables={cables}
               defaultTrayHeight={parameters.default_tray_height_mm}
               defaultMountingType={parameters.default_mounting_type || 'ceiling_trapeze'}
+              defaultConduitType={parameters.default_conduit_type || 'EMT'}
               onUpdateBranch={handleUpdateBranch}
               onAddBranch={handleAddBranch}
               onDeleteBranch={handleDeleteBranch}
@@ -717,6 +735,7 @@ export default function AutoTrayRouterPage() {
               data={calculationResult?.branches || []}
               onExportExcel={handleExportExcel}
               isExporting={isExporting}
+              structuralSafetyMarginPct={parameters.structural_safety_margin_pct ?? 15}
             />
           </TabsContent>
 
@@ -752,6 +771,7 @@ export default function AutoTrayRouterPage() {
         onImportComplete={handleImportComplete}
         defaultTrayHeight={parameters.default_tray_height_mm}
         parameters={parameters}
+        initialScope={initialMappingScope}
       />
 
       {/* Create / Select Project Modal */}

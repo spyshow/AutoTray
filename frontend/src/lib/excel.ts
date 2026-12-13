@@ -151,11 +151,16 @@ export function autoDetectCablesMapping(headers: string[]) {
   const cableSourcePanelCol = findBestHeaderMatch(headers, ['source panel', 'src panel', 'from panel', 'owning panel', 'panel from', 'source_panel', 'src_panel']);
   const cableDestPanelCol = findBestHeaderMatch(headers, ['dest panel', 'destination panel', 'to panel', 'target panel', 'panel to', 'dest_panel', 'dst_panel']);
   const cableCoresCol = findBestHeaderMatch(headers, ['no. of cores', 'no of cores', 'number of cores', 'cores', 'no. of conductors', 'conductors', 'no of cond']);
-  const cableSizeCol = findBestHeaderMatch(headers, ['cross section', 'cross_section', 'cross-section', 'size (mm2)', 'size mm2', 'sqmm', 'size', 'conductor size', 'mm2']);
+  const exactSpecCol = findBestHeaderMatch(
+    headers.filter(h => h !== cableCoresCol),
+    ['cores spec', 'specification', 'spec', 'cable spec', 'dimension', 'cable size', 'designation', 'part number', 'part no', 'cores x size', 'cable type', 'cable_type']
+  );
+  const sizeHeaders = headers.filter(h => h !== cableCoresCol && h !== exactSpecCol);
+  const cableSizeCol = findBestHeaderMatch(sizeHeaders, ['cross section', 'cross_section', 'cross-section', 'size (mm2)', 'size mm2', 'sqmm', 'size', 'conductor size', 'mm2']);
 
   // Exclude columns already assigned to cores/size from being mistakenly matched as cableTypeCol
   const typeHeaders = headers.filter(h => h !== cableCoresCol && h !== cableSizeCol);
-  const cableTypeCol = findBestHeaderMatch(typeHeaders, [
+  const cableTypeCol = exactSpecCol || findBestHeaderMatch(typeHeaders, [
     'cores spec', 'specification', 'spec', 'cable spec', 'dimension', 'cable size', 'designation', 'part number', 'part no',
     'cross section', 'cores x size', 'cable type', 'cable_type', 'type', 'service', 'class', 'voltage', 'category', 'function'
   ]);
@@ -213,6 +218,48 @@ export function stripCableSpecUnits(rawSpec: string): string {
     .trim()
     .replace(/\s*(?:mm²|mm2|sqmm|\bmm\b)\s*$/i, '')
     .trim();
+}
+
+export function isCableMissingOdSpec(
+  cable: Pick<Cable, 'cable_type' | 'od_mm'>,
+  customRules?: Record<string, number>
+): boolean {
+  if (cable.od_mm !== undefined && cable.od_mm !== null && !isNaN(cable.od_mm) && cable.od_mm > 0) {
+    return false;
+  }
+  const rawSpec = String(cable.cable_type || '').trim();
+  if (!rawSpec) return false;
+  const spec = normalizeCableSpec(rawSpec) || rawSpec;
+  const cleanSpec = stripCableSpecUnits(spec);
+  if (!cleanSpec) return false;
+
+  if (matchCustomOdRule(rawSpec, customRules) !== undefined || matchCustomOdRule(spec, customRules) !== undefined) {
+    return false;
+  }
+  const catOd = lookupCatalogCableOd(cleanSpec) || lookupCatalogCableOd(spec) || lookupCatalogCableOd(rawSpec);
+  return !(catOd !== null && catOd > 0);
+}
+
+export function applyCatalogRulesToCables(
+  cables: Cable[],
+  rulesMap: Record<string, number>
+): Cable[] {
+  const normalizedRules = new Map<string, number>();
+  Object.entries(rulesMap || {}).forEach(([k, v]) => {
+    const clean = stripCableSpecUnits(k).toLowerCase();
+    if (clean && v > 0) normalizedRules.set(clean, v);
+  });
+  if (normalizedRules.size === 0) return cables;
+
+  return cables.map(c => {
+    const cType = String(c.cable_type || '').trim().toLowerCase();
+    const cleanType = stripCableSpecUnits(cType);
+    const matchedOd = normalizedRules.get(cleanType) ?? normalizedRules.get(cType);
+    if (matchedOd !== undefined && c.od_mm !== matchedOd) {
+      return { ...c, od_mm: matchedOd };
+    }
+    return c;
+  });
 }
 
 export function matchCustomOdRule(
@@ -469,7 +516,6 @@ export function mapRawDataToCables(
 
     let rawType = typeIdx !== -1 && row[typeIdx] !== undefined ? String(row[typeIdx]).trim() : '';
     const rawTypeOriginal = rawType;
-    let usedCountAsCores = false;
 
     // A) If separate cores and size columns are mapped, combine them into standard spec (e.g. 4x1.5)
     if (coresIdx !== -1 && sizeIdx !== -1) {
@@ -485,16 +531,9 @@ export function mapRawDataToCables(
       if (cVal && sizeMatch) {
         rawType = `${cVal}x${sizeMatch[1]}`;
       }
-    } else if (coresIdx === -1 && sizeIdx !== -1 && countIdx !== -1) {
-      // Cores column was not explicitly mapped, but countIdx has small integer (e.g. 1..12) and sizeIdx has cross section
-      const cVal = row[countIdx] !== undefined ? String(row[countIdx]).trim() : '';
-      const sVal = row[sizeIdx] !== undefined ? String(row[sizeIdx]).trim().replace(/,/g, '.').replace(/mm²|sqmm|mm2/gi, '').trim() : '';
-      const cNum = parseInt(cVal, 10);
-      const sNum = parseFloat(sVal);
-      if (!isNaN(cNum) && cNum >= 1 && cNum <= 12 && !isNaN(sNum) && sNum > 0) {
-        rawType = `${cNum}x${sVal}`;
-        usedCountAsCores = true;
-      }
+    } else if (sizeIdx !== -1 && !rawType) {
+      const sVal = row[sizeIdx] !== undefined ? String(row[sizeIdx]).trim() : '';
+      if (sVal) rawType = sVal;
     }
 
     const rawTypeBeforeNorm = rawType;
@@ -527,7 +566,7 @@ export function mapRawDataToCables(
 
     let od_mm: number | undefined = undefined;
     if (odIdx !== -1 && row[odIdx] !== undefined && String(row[odIdx]).trim() !== '') {
-      const parsed = parseFloat(String(row[odIdx]));
+      const parsed = parseFloat(String(row[odIdx]).replace(/,/g, '.'));
       if (!isNaN(parsed) && parsed > 0) {
         od_mm = parsed;
       }
@@ -554,9 +593,9 @@ export function mapRawDataToCables(
       }
     }
 
-    // Default count to 1 unless an explicit count column was mapped and not consumed as cores
+    // Default count to 1 unless an explicit count column was mapped
     let count = 1;
-    if (countIdx !== -1 && !usedCountAsCores && row[countIdx] !== undefined && String(row[countIdx]).trim() !== '') {
+    if (countIdx !== -1 && row[countIdx] !== undefined && String(row[countIdx]).trim() !== '') {
       const rawCount = parseInt(String(row[countIdx]), 10);
       if (!isNaN(rawCount) && rawCount > 0) {
         count = rawCount;
@@ -649,12 +688,12 @@ export function mapRawDataToBranches(
       }
     }
 
-    const rawLen = lenIdx !== -1 && row[lenIdx] !== undefined ? parseFloat(String(row[lenIdx])) : 10.0;
+    const rawLen = lenIdx !== -1 && row[lenIdx] !== undefined ? parseFloat(String(row[lenIdx]).replace(/,/g, '.')) : 10.0;
     const length_m = isNaN(rawLen) || rawLen <= 0 ? 10.0 : rawLen;
 
     let tray_height_mm: number | undefined = undefined;
     if (hgtIdx !== -1 && row[hgtIdx] !== undefined && String(row[hgtIdx]).trim() !== '') {
-      const parsedH = parseFloat(String(row[hgtIdx]));
+      const parsedH = parseFloat(String(row[hgtIdx]).replace(/,/g, '.'));
       if (!isNaN(parsedH) && parsedH > 0) {
         tray_height_mm = parsedH;
       }

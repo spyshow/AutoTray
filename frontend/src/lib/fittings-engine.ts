@@ -49,6 +49,10 @@ export function is45DegFitting(type: FittingType): boolean {
   );
 }
 
+export function computeFittingMultiplierForType(type: FittingType, tiers: number = 1): number {
+  return (is45DegFitting(type) ? 2 : 1) * Math.max(1, tiers || 1);
+}
+
 /**
  * Heuristically detects the fitting type based on the connected branches at a node.
  */

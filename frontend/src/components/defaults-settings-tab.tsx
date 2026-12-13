@@ -8,7 +8,7 @@ import {
   lookupCatalogCableOd,
   CatalogCableItem,
 } from '@/lib/cable-catalog';
-import { stripCableSpecUnits } from '@/lib/excel';
+import { stripCableSpecUnits, applyCatalogRulesToCables } from '@/lib/excel';
 import { getStoredPageSize, setStoredPageSize } from '@/lib/page-size-storage';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -183,16 +183,22 @@ export function DefaultsSettingsTab({
     if (selectedItems.length === 0) return;
 
     const nextCustom = { ...customRules };
+    const batchRules: Record<string, number> = {};
     selectedItems.forEach(item => {
       const cleanKey = getCleanRuleKey(item);
       nextCustom[cleanKey] = item.od_mm;
-      syncCablesWithRule(cleanKey, item.od_mm);
+      batchRules[cleanKey] = item.od_mm;
     });
 
     onChangeParameters({
       ...parameters,
       custom_od_by_type: nextCustom,
     });
+
+    if (cables && onUpdateCables && cables.length > 0) {
+      const updated = applyCatalogRulesToCables(cables, batchRules);
+      onUpdateCables(updated);
+    }
 
     const count = selectedItems.length;
     setAddedRuleToast(`Added ${count} cable${count > 1 ? 's' : ''} to Custom Rules & updated cables!`);
@@ -313,7 +319,7 @@ export function DefaultsSettingsTab({
   const paginatedCatalog = useMemo(() => {
     const start = (catalogPage - 1) * pageSize;
     return filteredCatalog.slice(start, start + pageSize);
-  }, [filteredCatalog, catalogPage]);
+  }, [filteredCatalog, catalogPage, pageSize]);
 
   // Guard against out-of-range page when items are removed
   useEffect(() => {

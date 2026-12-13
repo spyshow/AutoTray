@@ -10,6 +10,27 @@ export function formatNumber(val: number, decimals: number = 1): string {
   return val.toFixed(decimals);
 }
 
+export function parsePositiveNumberInput(raw: string | number): number | null {
+  const s = String(raw ?? '').trim().replace(/,/g, '.');
+  if (!s) return null;
+  const val = parseFloat(s);
+  if (isNaN(val) || !isFinite(val) || val <= 0) return null;
+  return val;
+}
+
+export function getNextUniqueCableTag(
+  existingCables: Array<{ cable_tag?: string }>
+): string {
+  const existing = new Set(
+    existingCables.map(c => String(c.cable_tag || '').trim().toLowerCase())
+  );
+  let idx = existingCables.length + 1;
+  while (existing.has(`c_new_${idx}`)) {
+    idx++;
+  }
+  return `C_NEW_${idx}`;
+}
+
 /**
  * Auto-increments trailing or embedded digits in an identifier string while preserving zero-padding.
  * If no digits are found, appends '_1'.

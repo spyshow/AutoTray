@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Cable, CableCategory, CalculationParameters } from '@/lib/types';
 import { lookupCatalogCableOd } from '@/lib/cable-catalog';
-import { guessCableCategory, normalizeCableSpec, stripCableSpecUnits } from '@/lib/excel';
+import { guessCableCategory, normalizeCableSpec, stripCableSpecUnits, isCableMissingOdSpec } from '@/lib/excel';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -61,18 +61,12 @@ export function MissingSpecOdModal({
       if (!rawSpec) return;
 
       const spec = normalizeCableSpec(rawSpec) || rawSpec;
+      const cleanSpec = stripCableSpecUnits(spec);
+      const matchesTarget = initialSpec
+        ? (spec === initialSpec || rawSpec === initialSpec || cleanSpec === initialSpec)
+        : isCableMissingOdSpec(c, customRules);
 
-      // Check if spec or rawSpec is defined in custom rules
-      const hasCustomRule = Boolean(
-        (customRules[spec] && customRules[spec] > 0) ||
-        (customRules[rawSpec] && customRules[rawSpec] > 0)
-      );
-      // Check if catalog has it
-      const catalogOd = lookupCatalogCableOd(spec) || lookupCatalogCableOd(rawSpec);
-      const hasCatalogEntry = catalogOd !== null && catalogOd > 0;
-
-      // If opened specifically for initialSpec or if neither rule nor catalog has it
-      if (initialSpec ? (spec === initialSpec || rawSpec === initialSpec) : (!hasCustomRule && !hasCatalogEntry)) {
+      if (matchesTarget) {
         const cat = c.category || guessCableCategory(spec);
         const existing = specMap.get(spec);
         if (existing) {
@@ -160,6 +154,10 @@ export function MissingSpecOdModal({
       if (specToOdMap[cleanSpec] !== undefined || specToOdMap[spec] !== undefined || specToOdMap[rawSpec] !== undefined) {
         const od = specToOdMap[cleanSpec] !== undefined ? specToOdMap[cleanSpec] : (specToOdMap[spec] !== undefined ? specToOdMap[spec] : specToOdMap[rawSpec]);
         const cat = specsData[cleanSpec]?.category || specsData[spec]?.category || specsData[rawSpec]?.category || c.category;
+        // In auto/bulk mode, preserve cables that already have an explicit positive OD
+        if (!initialSpec && c.od_mm !== undefined && c.od_mm !== null && c.od_mm > 0) {
+          return c;
+        }
         return {
           ...c,
           cable_type: cleanSpec,

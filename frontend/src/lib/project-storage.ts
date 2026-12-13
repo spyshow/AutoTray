@@ -41,27 +41,20 @@ export async function fetchProjectsFromDatabase(): Promise<Project[]> {
     const summaries = await apiGetProjects();
     if (!summaries || summaries.length === 0) return [];
 
-    // Fetch full details for the projects (or at least list them)
+    const cachedById = new Map(getStoredProjects().map(p => [p.id, p]));
     const fullProjects: Project[] = [];
     for (const s of summaries) {
       try {
         const full = await apiGetProject(s.id);
         fullProjects.push(full);
       } catch (e) {
-        // Fallback to partial project from summary
-        fullProjects.push({
-          id: s.id,
-          name: s.name,
-          code: s.code,
-          description: s.description,
-          created_at: s.created_at,
-          updated_at: s.updated_at,
-          parameters: DEFAULT_PARAMETERS,
-          branches: [],
-          cables: [],
-        });
+        const cached = cachedById.get(s.id);
+        if (cached) {
+          fullProjects.push(cached);
+        }
       }
     }
+    syncStoredProjects(fullProjects);
     return fullProjects;
   } catch (err) {
     console.warn('Backend database unreachable, checking local fallback:', err);
@@ -71,7 +64,9 @@ export async function fetchProjectsFromDatabase(): Promise<Project[]> {
 
 export async function fetchProjectFromDatabase(id: string): Promise<Project | null> {
   try {
-    return await apiGetProject(id);
+    const proj = await apiGetProject(id);
+    upsertStoredProject(proj);
+    return proj;
   } catch (err) {
     console.warn(`Failed to fetch project ${id} from database, falling back to local:`, err);
     const local = getStoredProjects();
@@ -97,6 +92,7 @@ export async function createProjectInDatabase(
 
   try {
     const created = await apiCreateProject(payload);
+    upsertStoredProject(created);
     setStoredActiveProjectId(created.id);
     return created;
   } catch (err) {
@@ -110,7 +106,9 @@ export async function updateProjectInDatabase(
   updates: Partial<Project>
 ): Promise<Project | null> {
   try {
-    return await apiUpdateProject(id, updates);
+    const updated = await apiUpdateProject(id, updates);
+    upsertStoredProject(updated);
+    return updated;
   } catch (err) {
     console.warn(`Failed to update project ${id} in database, updating locally:`, err);
     return updateStoredProject(id, updates);
@@ -200,6 +198,26 @@ export function createDemoProject(): Project {
   saveStoredProjects(projects);
   setStoredActiveProjectId(demoProj.id);
   return demoProj;
+}
+
+export function syncStoredProjects(projects: Project[]): void {
+  if (!Array.isArray(projects)) return;
+  const existing = getStoredProjects();
+  const byId = new Map(existing.map(p => [p.id, p]));
+  projects.forEach(p => byId.set(p.id, p));
+  saveStoredProjects(Array.from(byId.values()));
+}
+
+export function upsertStoredProject(project: Project): Project {
+  const projects = getStoredProjects();
+  const idx = projects.findIndex(p => p.id === project.id);
+  if (idx !== -1) {
+    projects[idx] = { ...projects[idx], ...project };
+  } else {
+    projects.unshift(project);
+  }
+  saveStoredProjects(projects);
+  return project;
 }
 
 export function updateStoredProject(id: string, updates: Partial<Project>): Project | null {

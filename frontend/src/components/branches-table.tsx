@@ -13,7 +13,7 @@ import {
   PaginationState,
 } from '@tanstack/react-table';
 import { Branch, Cable, SupportMountingType, ConduitType } from '@/lib/types';
-import { incrementIdentifier, getNextBranchId, cn } from '@/lib/utils';
+import { incrementIdentifier, getNextBranchId, parsePositiveNumberInput, cn } from '@/lib/utils';
 import { getStoredPageSize, setStoredPageSize } from '@/lib/page-size-storage';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -64,6 +64,15 @@ function EditableCellInput({
     }
   }, [initialValue]);
 
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
   const commitValue = useCallback(
     (valueToCommit: string | number) => {
       if (timerRef.current) {
@@ -73,9 +82,11 @@ function EditableCellInput({
       isTypingRef.current = false;
       if (valueToCommit !== initialValue) {
         if (type === 'number') {
-          const num = parseFloat(String(valueToCommit));
-          if (!isNaN(num)) {
+          const num = parsePositiveNumberInput(valueToCommit);
+          if (num !== null) {
             onSave(num);
+          } else {
+            setVal(initialValue ?? '');
           }
         } else {
           onSave(String(valueToCommit).trim());
@@ -126,6 +137,7 @@ interface BranchesTableProps {
   cables?: Cable[];
   defaultTrayHeight: number;
   defaultMountingType?: SupportMountingType;
+  defaultConduitType?: ConduitType;
   onUpdateBranch: (index: number, updated: Branch) => void;
   onAddBranch: (branch: Branch) => void;
   onDeleteBranch: (index: number) => void;
@@ -138,6 +150,7 @@ export function BranchesTable({
   cables = [],
   defaultTrayHeight,
   defaultMountingType = 'ceiling_trapeze',
+  defaultConduitType = 'EMT',
   onUpdateBranch,
   onAddBranch,
   onDeleteBranch,
@@ -546,7 +559,7 @@ export function BranchesTable({
         header: 'Raceway',
         cell: ({ row }) => {
           const isConduit = row.original.raceway_type === 'conduit';
-          const cType = row.original.conduit_type || 'EMT';
+          const cType = row.original.conduit_type || defaultConduitType || 'EMT';
           return (
             <div className="flex items-center gap-1">
               <button
@@ -556,7 +569,7 @@ export function BranchesTable({
                     onUpdateBranchRef.current(idx, {
                       ...row.original,
                       raceway_type: isConduit ? 'tray' : 'conduit',
-                      conduit_type: isConduit ? row.original.conduit_type : (row.original.conduit_type || 'EMT'),
+                      conduit_type: isConduit ? row.original.conduit_type : (row.original.conduit_type || defaultConduitType || 'EMT'),
                     });
                   }
                 }}
@@ -608,10 +621,11 @@ export function BranchesTable({
                 value={row.original.length_m}
                 onSave={newLen => {
                   const idx = branchesRef.current.indexOf(row.original);
-                  if (idx !== -1) {
+                  const validLen = parsePositiveNumberInput(newLen);
+                  if (idx !== -1 && validLen !== null) {
                     onUpdateBranchRef.current(idx, {
                       ...row.original,
-                      length_m: parseFloat(String(newLen)) || 1,
+                      length_m: validLen,
                       is_manual_length: true,
                     });
                   }
@@ -695,10 +709,11 @@ export function BranchesTable({
               value={val}
               onSave={newH => {
                 const idx = branchesRef.current.indexOf(row.original);
-                if (idx !== -1) {
+                const validH = parsePositiveNumberInput(newH);
+                if (idx !== -1 && validH !== null) {
                   onUpdateBranchRef.current(idx, {
                     ...row.original,
-                    tray_height_mm: parseFloat(String(newH)) || defaultTrayHeightRef.current,
+                    tray_height_mm: validH,
                   });
                 }
               }}
@@ -746,7 +761,17 @@ export function BranchesTable({
               size="sm"
               onClick={() => {
                 const idx = branchesRef.current.indexOf(row.original);
-                if (idx !== -1) onDeleteBranchRef.current(idx);
+                if (idx !== -1) {
+                  setSelectedIndices(prev => {
+                    const next = new Set<number>();
+                    prev.forEach(i => {
+                      if (i < idx) next.add(i);
+                      else if (i > idx) next.add(i - 1);
+                    });
+                    return next;
+                  });
+                  onDeleteBranchRef.current(idx);
+                }
               }}
               className="h-7 w-7 p-0 text-slate-400 hover:text-red-600"
               title="Delete Branch"
@@ -757,14 +782,14 @@ export function BranchesTable({
         },
       },
     ],
-    // Only recompute columns when selection changes or default mounting changes
-    [selectedIndices, isAllFilteredSelected, isSomeFilteredSelected, defaultMountingType]
+    // Only recompute columns when selection or defaults change
+    [selectedIndices, isAllFilteredSelected, isSomeFilteredSelected, defaultMountingType, defaultConduitType]
   );
 
   const table = useReactTable({
     data: filteredBranches,
     columns,
-    getRowId: (row, index) => `${row.branch_id || 'branch'}_${index}`,
+    getRowId: (_row, index) => String(index),
     state: { sorting, pagination },
     onSortingChange: setSorting,
     onPaginationChange: setPagination,

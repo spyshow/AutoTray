@@ -661,9 +661,12 @@ export function NetworkGraphView({ branches, results, cables }: NetworkGraphView
 
                   let strokeColor = '#94A3B8'; // default slate
                   if (res) {
-                    if (res.fill_ratio_pct > 90) strokeColor = '#EF4444';
-                    else if (res.fill_ratio_pct > 70) strokeColor = '#F59E0B';
-                    else if (res.cable_count > 0) strokeColor = '#10B981';
+                    const isConduit = res.raceway_type === 'conduit';
+                    const warnPct = isConduit ? 40 : 70;
+                    const errPct = isConduit ? 53 : 90;
+                    if (res.fill_ratio_pct > errPct) strokeColor = '#EF4444';
+                    else if (res.fill_ratio_pct > warnPct) strokeColor = '#F59E0B';
+                    else if (res.cable_count > 0) strokeColor = isConduit ? '#0D9488' : '#10B981';
                   }
 
                   if (isVertical) {
@@ -878,21 +881,31 @@ export function NetworkGraphView({ branches, results, cables }: NetworkGraphView
                       <span className="font-bold text-slate-800 text-sm">{selectedResult.cable_count}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500 block">Calculated Width:</span>
-                      <span className="font-bold text-slate-800 text-sm font-mono">{selectedResult.calculated_width_mm} mm</span>
+                      <span className="text-slate-500 block">
+                        {selectedResult.raceway_type === 'conduit' ? 'Cable Area:' : 'Calculated Width:'}
+                      </span>
+                      <span className="font-bold text-slate-800 text-sm font-mono">
+                        {selectedResult.calculated_width_mm} {selectedResult.raceway_type === 'conduit' ? 'mm²' : 'mm'}
+                      </span>
                     </div>
                     <div>
-                      <span className="text-slate-500 block">Commercial Tray:</span>
-                      <span className="font-bold text-blue-600 text-sm font-mono">
-                        {(selectedResult.tray_tiers ?? 1) > 1
-                          ? `${selectedResult.tray_tiers} × ${selectedResult.recommended_commercial_width_mm} mm`
-                          : `W: ${selectedResult.recommended_commercial_width_mm} mm`}
+                      <span className="text-slate-500 block">
+                        {selectedResult.raceway_type === 'conduit' ? 'Conduit Size:' : 'Commercial Tray:'}
+                      </span>
+                      <span className={`font-bold text-sm font-mono ${selectedResult.raceway_type === 'conduit' ? 'text-teal-700' : 'text-blue-600'}`}>
+                        {selectedResult.raceway_type === 'conduit'
+                          ? (selectedResult.conduit_summary || selectedResult.conduit_type || 'EMT')
+                          : (selectedResult.tray_tiers ?? 1) > 1
+                            ? `${selectedResult.tray_tiers} × ${selectedResult.recommended_commercial_width_mm} mm`
+                            : `W: ${selectedResult.recommended_commercial_width_mm} mm`}
                       </span>
                     </div>
                     <div>
                       <span className="text-slate-500 block">Fill Ratio:</span>
                       <span className={`font-bold text-sm font-mono ${
-                        selectedResult.fill_ratio_pct > 90 ? 'text-red-600' : 'text-emerald-600'
+                        selectedResult.fill_ratio_pct > (selectedResult.raceway_type === 'conduit' ? 53 : 90)
+                          ? 'text-red-600'
+                          : 'text-emerald-600'
                       }`}>
                         {selectedResult.fill_ratio_pct}%
                       </span>
@@ -1004,7 +1017,9 @@ export function NetworkGraphView({ branches, results, cables }: NetworkGraphView
                                       )}
                                     </TableCell>
                                     <TableCell className="font-mono text-right font-semibold text-slate-800 py-1.5 pr-3">
-                                      {c.width_contribution_mm ? `${c.width_contribution_mm} mm` : '-'}
+                                      {c.width_contribution_mm
+                                        ? `${c.width_contribution_mm} ${selectedResult?.raceway_type === 'conduit' ? 'mm²' : 'mm'}`
+                                        : '-'}
                                     </TableCell>
                                   </TableRow>
                                 ))

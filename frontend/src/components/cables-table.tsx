@@ -15,10 +15,10 @@ import {
 import { Cable, CableRoutingResult, Branch, CalculationParameters, CableCategory, CableFormation } from '@/lib/types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { lookupCatalogCableOd } from '@/lib/cable-catalog';
-import { guessCableCategory, normalizeCableSpec, stripCableSpecUnits } from '@/lib/excel';
+import { guessCableCategory, normalizeCableSpec, stripCableSpecUnits, isCableMissingOdSpec, matchCustomOdRule } from '@/lib/excel';
 import { isSingleCorePower, getSingleCoreFormation } from '@/lib/client-calculator';
 import { getStoredPageSize, setStoredPageSize } from '@/lib/page-size-storage';
-import { cn } from '@/lib/utils';
+import { cn, parsePositiveNumberInput, getNextUniqueCableTag } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -75,6 +75,15 @@ function EditableCellInput({
     }
   }, [initialValue]);
 
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
   const commitValue = useCallback(
     (valueToCommit: string | number) => {
       if (timerRef.current) {
@@ -84,9 +93,11 @@ function EditableCellInput({
       isTypingRef.current = false;
       if (valueToCommit !== initialValue) {
         if (type === 'number') {
-          const num = parseFloat(String(valueToCommit));
-          if (!isNaN(num)) {
+          const num = parsePositiveNumberInput(valueToCommit);
+          if (num !== null) {
             onSave(num);
+          } else {
+            setVal(initialValue ?? '');
           }
         } else {
           onSave(String(valueToCommit).trim());
@@ -696,14 +707,13 @@ export function CablesTable({
   };
 
   const handleAddNew = () => {
-    const newIdx = cablesRef.current.length + 1;
     const firstBranch = branches[0];
     onAddCable({
-      cable_tag: `C_NEW_${newIdx}`,
+      cable_tag: getNextUniqueCableTag(cablesRef.current),
       source_node: firstBranch ? firstBranch.node_from : 'MCC_L1',
       dest_node: firstBranch ? firstBranch.node_to : 'PANEL_01',
       cable_type: '4x1.5 mm²',
-      category: 'power',
+      category: 'control',
       od_mm: 10.3,
       count: 1,
     });
@@ -960,19 +970,14 @@ export function CablesTable({
                       const cleanNorm = stripCableSpecUnits(normalized);
                       const catOd = lookupCatalogCableOd(cleanNorm) || lookupCatalogCableOd(normalized);
                       const rules = parametersRef.current?.custom_od_by_type || {};
-                      const custOd =
-                        rules[cleanNorm] ||
-                        rules[normalized] ||
-                        Object.entries(rules).find(
-                          ([k]) => stripCableSpecUnits(k).toLowerCase() === cleanNorm.toLowerCase()
-                        )?.[1];
+                      const custOd = matchCustomOdRule(cleanNorm, rules) ?? matchCustomOdRule(normalized, rules);
                       const autoOd = (custOd && custOd > 0) ? custOd : (catOd && catOd > 0 ? catOd : undefined);
                       const guessedCat = guessCableCategory(cleanNorm);
                       onUpdateCableRef.current(idx, {
                         ...row.original,
                         cable_type: cleanNorm,
-                        category: row.original.category || guessedCat,
-                        ...(autoOd !== undefined ? { od_mm: autoOd } : {}),
+                        category: guessedCat,
+                        od_mm: autoOd,
                       });
                     }
                   }}
@@ -1120,10 +1125,11 @@ export function CablesTable({
                 value={row.original.od_mm ?? ''}
                 onSave={newOd => {
                   const idx = cablesRef.current.indexOf(row.original);
-                  if (idx !== -1) {
+                  const validOd = parsePositiveNumberInput(newOd);
+                  if (idx !== -1 && validOd !== null) {
                     onUpdateCableRef.current(idx, {
                       ...row.original,
-                      od_mm: parseFloat(String(newOd)) || 10,
+                      od_mm: validOd,
                     });
                   }
                 }}
@@ -1229,7 +1235,17 @@ export function CablesTable({
                 size="sm"
                 onClick={() => {
                   const idx = cablesRef.current.indexOf(row.original);
-                  if (idx !== -1) onDeleteCableRef.current(idx);
+                  if (idx !== -1) {
+                    setSelectedIndices(prev => {
+                      const next = new Set<number>();
+                      prev.forEach(i => {
+                        if (i < idx) next.add(i);
+                        else if (i > idx) next.add(i - 1);
+                      });
+                      return next;
+                    });
+                    onDeleteCableRef.current(idx);
+                  }
                 }}
                 className="h-7 w-7 p-0 text-slate-400 hover:text-red-600"
                 title="Delete Cable"
@@ -1248,7 +1264,7 @@ export function CablesTable({
   const table = useReactTable({
     data: filteredCables,
     columns,
-    getRowId: (row, index) => `${row.cable_tag || 'cable'}_${index}`,
+    getRowId: (_row, index) => String(index),
     state: { sorting, pagination },
     onSortingChange: setSorting,
     onPaginationChange: setPagination,
@@ -1263,20 +1279,10 @@ export function CablesTable({
     const customRules = parameters?.custom_od_by_type || {};
     const unconfigured = new Set<string>();
     cables.forEach(c => {
-      const rawSpec = String(c.cable_type || '').trim();
-      if (!rawSpec) return;
-      const spec = normalizeCableSpec(rawSpec) || rawSpec;
-      const cleanSpec = stripCableSpecUnits(spec);
-      const hasRule = Boolean(
-        customRules[cleanSpec] ||
-        customRules[spec] ||
-        customRules[rawSpec] ||
-        Object.entries(customRules).find(
-          ([k]) => stripCableSpecUnits(k).toLowerCase() === cleanSpec.toLowerCase()
-        )
-      );
-      if (!hasRule && !lookupCatalogCableOd(cleanSpec) && !lookupCatalogCableOd(spec) && !lookupCatalogCableOd(rawSpec)) {
-        unconfigured.add(cleanSpec);
+      if (isCableMissingOdSpec(c, customRules)) {
+        const rawSpec = String(c.cable_type || '').trim();
+        const spec = normalizeCableSpec(rawSpec) || rawSpec;
+        unconfigured.add(stripCableSpecUnits(spec) || spec);
       }
     });
     return unconfigured.size;
