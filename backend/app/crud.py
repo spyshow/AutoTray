@@ -69,6 +69,7 @@ def db_project_to_detail(p: ProjectModel) -> ProjectDetail:
             weight_override_kg_m=b.weight_override_kg_m,
             is_manual_length=bool(getattr(b, "is_manual_length", False)),
             waypoints=getattr(b, "waypoints", None) or [],
+            badge_offset=getattr(b, "badge_offset", None),
         )
         for b in p.branches
     ]
@@ -192,11 +193,11 @@ def create_project(db: Session, project_in: ProjectCreate) -> ProjectDetail:
         custom_od_by_type=params.custom_od_by_type or {},
         single_core_power_formation=params.single_core_power_formation or "trefoil",
         control_cable_laying_method=params.control_cable_laying_method or "multi_layer",
-        structural_safety_margin_pct=params.structural_safety_margin_pct or 15.0,
-        tray_sheet_thickness_mm=params.tray_sheet_thickness_mm or 1.5,
+        structural_safety_margin_pct=params.structural_safety_margin_pct if params.structural_safety_margin_pct is not None else 15.0,
+        tray_sheet_thickness_mm=params.tray_sheet_thickness_mm if params.tray_sheet_thickness_mm is not None else 1.5,
         default_mounting_type=params.default_mounting_type or "ceiling_trapeze",
         default_conduit_type=getattr(params, "default_conduit_type", "EMT") or "EMT",
-        max_tray_width_mm=int(getattr(params, "max_tray_width_mm", 600) or 600),
+        max_tray_width_mm=int(params.max_tray_width_mm) if getattr(params, "max_tray_width_mm", None) is not None else 600,
     )
     db.add(pm)
 
@@ -219,6 +220,7 @@ def create_project(db: Session, project_in: ProjectCreate) -> ProjectDetail:
                 weight_override_kg_m=b.weight_override_kg_m,
                 is_manual_length=bool(b.is_manual_length),
                 waypoints=b.waypoints or [],
+                badge_offset=getattr(b, "badge_offset", None),
             )
             db.add(bm)
 
@@ -298,11 +300,11 @@ def update_project(db: Session, project_id: str, project_in: ProjectUpdate) -> O
         p.parameters.custom_od_by_type = params.custom_od_by_type or {}
         p.parameters.single_core_power_formation = params.single_core_power_formation or "trefoil"
         p.parameters.control_cable_laying_method = params.control_cable_laying_method or "multi_layer"
-        p.parameters.structural_safety_margin_pct = params.structural_safety_margin_pct or 15.0
-        p.parameters.tray_sheet_thickness_mm = params.tray_sheet_thickness_mm or 1.5
+        p.parameters.structural_safety_margin_pct = params.structural_safety_margin_pct if params.structural_safety_margin_pct is not None else 15.0
+        p.parameters.tray_sheet_thickness_mm = params.tray_sheet_thickness_mm if params.tray_sheet_thickness_mm is not None else 1.5
         p.parameters.default_mounting_type = params.default_mounting_type or "ceiling_trapeze"
         p.parameters.default_conduit_type = getattr(params, "default_conduit_type", "EMT") or "EMT"
-        p.parameters.max_tray_width_mm = int(getattr(params, "max_tray_width_mm", 600) or 600)
+        p.parameters.max_tray_width_mm = int(params.max_tray_width_mm) if getattr(params, "max_tray_width_mm", None) is not None else 600
 
     # Replace branches if provided
     if project_in.branches is not None:
@@ -324,6 +326,7 @@ def update_project(db: Session, project_id: str, project_in: ProjectUpdate) -> O
                 weight_override_kg_m=b.weight_override_kg_m,
                 is_manual_length=bool(b.is_manual_length),
                 waypoints=b.waypoints or [],
+                badge_offset=getattr(b, "badge_offset", None),
             )
             db.add(bm)
 

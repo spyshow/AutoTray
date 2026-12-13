@@ -115,6 +115,7 @@ class BranchModel(Base):
     weight_override_kg_m = Column(Float, nullable=True)
     is_manual_length = Column(Boolean, default=False, nullable=False)
     waypoints = Column(JSON, default=list, nullable=True)
+    badge_offset = Column(JSON, default=None, nullable=True)
 
     project = relationship("ProjectModel", back_populates="branches")
 

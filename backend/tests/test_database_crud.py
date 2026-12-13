@@ -165,6 +165,15 @@ def test_cable_catalog_endpoints():
     assert len(found) == 1
     assert found[0]["od_mm"] == 62.5
 
+    # Clean up test catalog entry so live DB stays clean
+    from app.db_models import CableCatalogModel
+    cleanup_db = SessionLocal()
+    try:
+        cleanup_db.query(CableCatalogModel).filter(CableCatalogModel.code == "CUSTOM-SPEC-HV-01").delete()
+        cleanup_db.commit()
+    finally:
+        cleanup_db.close()
+
 
 def test_project_floor_plans_and_manual_length():
     proj_id = "PRJ_TEST_FLOORPLAN_01"
@@ -335,6 +344,100 @@ def test_branch_conduit_raceway_persistence():
     assert detail["branches"][0]["conduit_type"] == "RGS"
 
     client.delete(f"/api/v1/projects/{proj_id}")
+
+
+def test_zero_safety_margin_and_branch_badge_offset_persistence():
+    """Bugs #12 & #13: structural_safety_margin_pct=0.0 and Branch.badge_offset must survive create & update."""
+    proj_id = "PRJ_TEST_OFFSET_01"
+    client.delete(f"/api/v1/projects/{proj_id}")
+
+    payload = {
+        "id": proj_id,
+        "name": "Badge Offset & Zero Margin Test",
+        "code": "BO-01",
+        "parameters": {"structural_safety_margin_pct": 0.0},
+        "branches": [
+            {
+                "branch_id": "BR_OFF_1",
+                "node_from": "N1",
+                "node_to": "N2",
+                "level": "Level 1",
+                "branch_type": "horizontal",
+                "length_m": 5.0,
+                "badge_offset": {"x": 42.5, "y": -18.0},
+            }
+        ],
+        "cables": [],
+    }
+    create_resp = client.post("/api/v1/projects", json=payload)
+    assert create_resp.status_code == 200
+    created = create_resp.json()
+    assert created["parameters"]["structural_safety_margin_pct"] == 0.0
+    assert created["branches"][0]["badge_offset"] == {"x": 42.5, "y": -18.0}
+
+    upd_resp = client.put(
+        f"/api/v1/projects/{proj_id}",
+        json={
+            "parameters": {"structural_safety_margin_pct": 0.0},
+            "branches": [
+                {
+                    "branch_id": "BR_OFF_1",
+                    "node_from": "N1",
+                    "node_to": "N2",
+                    "level": "Level 1",
+                    "branch_type": "horizontal",
+                    "length_m": 5.0,
+                    "badge_offset": {"x": -10.0, "y": 24.0},
+                }
+            ],
+        },
+    )
+    assert upd_resp.status_code == 200
+    updated = upd_resp.json()
+    assert updated["parameters"]["structural_safety_margin_pct"] == 0.0
+    assert updated["branches"][0]["badge_offset"] == {"x": -10.0, "y": 24.0}
+
+    client.delete(f"/api/v1/projects/{proj_id}")
+
+
+def test_database_url_anchored_to_backend_dir():
+    """Bug #14: Default DATABASE_URL must anchor to backend/autotray.db, not relative CWD."""
+    from pathlib import Path
+    from app.database import DATABASE_URL
+
+    expected_path = (Path(__file__).resolve().parent.parent / "autotray.db").as_posix()
+    assert expected_path in DATABASE_URL
+
+
+def test_alembic_upgrade_head_creates_all_tables(tmp_path):
+    """Bug #10: Running alembic upgrade head on a fresh SQLite DB must create all ORM tables."""
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+
+    db_file = tmp_path / "fresh_alembic.db"
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite:///{db_file.as_posix()}"
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    proc = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=backend_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"alembic failed: {proc.stderr}"
+
+    con = sqlite3.connect(str(db_file))
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    finally:
+        con.close()
+
+    for expected in {"projects", "project_parameters", "branches", "cables", "node_fittings", "cable_catalog", "calculation_results"}:
+        assert expected in tables, f"Missing table {expected} after alembic upgrade head"
+
 
 
 

@@ -133,6 +133,7 @@ class Branch(BaseModel):
     weight_override_kg_m: Optional[float] = Field(None, description="Optional manual override for branch linear weight", validation_alias=AliasChoices("weight_override_kg_m", "weight_override"))
     is_manual_length: Optional[bool] = Field(False, description="Manual length override flag", validation_alias=AliasChoices("is_manual_length", "manual"))
     waypoints: Optional[List[Dict[str, float]]] = Field(default_factory=list, description="Intermediate polyline routing waypoints", validation_alias=AliasChoices("waypoints", "bends", "path"))
+    badge_offset: Optional[Dict[str, float]] = Field(None, description="Custom dragged badge offset on floor plan")
 
     @field_validator("node_from", "node_to", mode="before")
     @classmethod
@@ -228,8 +229,8 @@ class Cable(BaseModel):
 
 class CalculationRequest(BaseModel):
     parameters: CalculationParameters = Field(default_factory=CalculationParameters)
-    branches: List[Branch] = Field(..., min_length=1)
-    cables: List[Cable] = Field(..., min_length=1)
+    branches: List[Branch] = Field(default_factory=list)
+    cables: List[Cable] = Field(default_factory=list)
     node_fittings: Optional[Dict[str, NodeFittingConfig]] = None
 
 

@@ -97,3 +97,39 @@ def test_excel_export_multi_tier_split_branch():
     branch_values = [str(ws_branches.cell(row=r, column=c).value or "") for r in range(1, ws_branches.max_row + 1) for c in range(1, 22)]
     assert any("2 × 450 mm" in v for v in branch_values)
 
+
+def test_excel_export_sanitizes_formulas_control_chars_and_includes_data_width():
+    """Bug #19: Prevent Excel formula injection/EPLAN '=' #NAME? bugs, illegal chars, cell overflow, and include Data Width."""
+    params = CalculationParameters(spare_margin_pct=0.0)
+    branches = [
+        Branch(branch_id="=BR_01", node_from="=P181+M-EX3", node_to="A\x0bB\x00C", level="Level 1", length_m=10.0),
+    ]
+    cables = [
+        Cable(cable_tag="=CMD|calc", source_node="=P181+M-EX3", dest_node="A\x0bB\x00C", cable_type="Data Cat6", od_mm=8.0, count=5, category="data"),
+    ]
+    calc_resp = solve_routing_and_sizing(params, branches, cables)
+    # Also ensure long routed cables list > 32767 chars doesn't overflow Excel cell limit
+    calc_resp.branches[0].cables_routed = [f"CABLE_{i:05d}" for i in range(4000)]
+
+    excel_stream = generate_excel_report(calc_resp)
+    wb = openpyxl.load_workbook(io.BytesIO(excel_stream.getvalue()))
+
+    ws_branches = wb["Tray Sizing Results"]
+    headers = [ws_branches.cell(row=1, column=c).value for c in range(1, ws_branches.max_column + 1)]
+    assert "Data Width (mm)" in headers
+    data_w_col = headers.index("Data Width (mm)") + 1
+    assert float(ws_branches.cell(row=2, column=data_w_col).value) == calc_resp.branches[0].data_width_mm
+    assert calc_resp.branches[0].data_width_mm > 0
+
+    # EPLAN '=' and '=CMD' values must be text strings, NOT formulas (data_type != 'f')
+    for col_idx in (1, 2, 3):
+        cell = ws_branches.cell(row=2, column=col_idx)
+        assert cell.data_type == "s"
+    assert len(str(ws_branches.cell(row=2, column=ws_branches.max_column).value)) <= 32767
+
+    ws_cables = wb["Cable Schedule"]
+    tag_cell = ws_cables.cell(row=2, column=1)
+    assert tag_cell.data_type == "s"
+    assert "=CMD|calc" in str(tag_cell.value)
+
+

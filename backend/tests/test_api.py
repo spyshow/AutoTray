@@ -115,3 +115,38 @@ def test_download_sample_template_api():
     assert res.status_code == 200
     assert res.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert len(res.content) > 1000
+
+
+def test_calculate_sizing_accepts_empty_cables_or_branches():
+    """Bug #16: /api/v1/calculate-sizing must accept empty cables or empty branches without HTTP 422."""
+    res_no_cables = client.post(
+        "/api/v1/calculate-sizing",
+        json={
+            "parameters": {},
+            "branches": [{"branch_id": "BR_1", "node_from": "A", "node_to": "B", "length_m": 10.0}],
+            "cables": [],
+        },
+    )
+    assert res_no_cables.status_code == 200
+    assert res_no_cables.json()["branches"][0]["status"] == "EMPTY"
+
+    res_no_branches = client.post(
+        "/api/v1/calculate-sizing",
+        json={
+            "parameters": {},
+            "branches": [],
+            "cables": [{"cable_tag": "C1", "source_node": "A", "dest_node": "B", "cable_type": "power"}],
+        },
+    )
+    assert res_no_branches.status_code == 200
+    assert res_no_branches.json()["summary"]["unrouted_cables"] == ["C1"]
+
+
+def test_cors_does_not_reflect_untrusted_origin_with_credentials():
+    """Bug #17: CORS must not reflect arbitrary untrusted origins with credentials=true."""
+    res = client.get("/api/v1/health", headers={"Origin": "https://evil.example"})
+    assert res.status_code == 200
+    acao = res.headers.get("access-control-allow-origin")
+    acac = res.headers.get("access-control-allow-credentials")
+    assert not (acao == "https://evil.example" and acac == "true")
+
