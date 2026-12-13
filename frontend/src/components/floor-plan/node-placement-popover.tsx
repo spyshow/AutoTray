@@ -176,7 +176,9 @@ export function NodePlacementPopover({
               className="text-sm font-mono"
             />
             <p className="text-[10px] text-slate-500 mt-1">
-              Leave blank to use default elevation for {activeLevel}.
+              {defaultElevationM !== undefined && !Number.isNaN(defaultElevationM)
+                ? `Default tray elevation for ${activeLevel}: ${defaultElevationM} m (leave blank to use default).`
+                : `Leave blank to use default elevation for ${activeLevel}.`}
             </p>
           </div>
 

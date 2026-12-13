@@ -15,7 +15,11 @@ import {
   calculatePolylineLength,
   getPolylineMidpoint,
   groupLevelEquipmentDrops,
+  computeDefaultDropBoxPosition,
   getLastLevelElevation,
+  getLastAddedNodeId,
+  getNextDefaultNodeId,
+  resolveNodeLabelOffset,
   mapPointBetweenLevels,
   getOrderedLevels,
   applyLevelOrderAndRenames,
@@ -644,6 +648,161 @@ test('calculateLevelBranchBadgeLayouts honors custom badgeOffset and avoids over
   const overlapsY = Math.abs(customLayout.badgeY - autoLayout.badgeY) < 16;
   assert.equal(overlapsX && overlapsY, false, 'Auto badge must avoid user-dragged badge bounding box');
 });
+
+test('getLastLevelElevation returns explicit levelDefaultElevationM when set and falls back when undefined', () => {
+  const positions = {
+    N01: { level: 'Level 1', elevation_m: 3.2 },
+  };
+
+  assert.equal(getLastLevelElevation(undefined, 'Level 2', 4.5), 4.5);
+  assert.equal(getLastLevelElevation(positions, 'Level 1', 3.8), 3.8);
+  assert.equal(getLastLevelElevation(positions, 'Level 1', undefined), 3.2);
+  assert.equal(getLastLevelElevation(positions, 'Level 1', Number.NaN), 3.2);
+});
+
+test('applyLevelOrderAndRenames sets, updates, preserves, and clears defaultElevationM', () => {
+  const result = applyLevelOrderAndRenames({
+    orderedItems: [
+      { oldName: 'Level 1', newName: 'Ground Floor', defaultElevationM: 4.1 },
+      { oldName: 'Level 2', newName: 'Level 2' },
+      { oldName: 'Level 3', newName: 'Level 3', defaultElevationM: undefined },
+      { oldName: '', newName: 'Roof', defaultElevationM: 12.5 },
+    ],
+    branches: [],
+    floorPlans: {
+      'Level 1': {
+        level: 'Level 1',
+        fileName: 'gnd.pdf',
+        pageNumber: 1,
+        pixelsPerMeter: 50,
+        knownDistanceM: 5,
+        imageWidth: 1000,
+        imageHeight: 800,
+        defaultElevationM: 3.0,
+      },
+      'Level 2': {
+        level: 'Level 2',
+        fileName: 'lvl2.pdf',
+        pageNumber: 1,
+        pixelsPerMeter: 50,
+        knownDistanceM: 5,
+        imageWidth: 1000,
+        imageHeight: 800,
+        defaultElevationM: 7.2,
+      },
+      'Level 3': {
+        level: 'Level 3',
+        fileName: 'lvl3.pdf',
+        pageNumber: 1,
+        pixelsPerMeter: 50,
+        knownDistanceM: 5,
+        imageWidth: 1000,
+        imageHeight: 800,
+        defaultElevationM: 10.0,
+      },
+    },
+    nodePositions: {},
+    activeLevel: 'Level 1',
+  });
+
+  assert.equal(result.floorPlans['Ground Floor'].defaultElevationM, 4.1);
+  assert.equal(result.floorPlans['Level 2'].defaultElevationM, 7.2);
+  assert.equal('defaultElevationM' in result.floorPlans['Level 3'], false);
+  assert.equal(result.floorPlans['Roof'].defaultElevationM, 12.5);
+});
+
+test('getNextDefaultNodeId returns N01 when no nodes are placed', () => {
+  assert.equal(getLastAddedNodeId(undefined, 'Level 1'), undefined);
+  assert.equal(getLastAddedNodeId({}, 'Level 1'), undefined);
+  assert.equal(getNextDefaultNodeId(undefined, 'Level 1'), 'N01');
+  assert.equal(getNextDefaultNodeId({}, 'Level 1'), 'N01');
+});
+
+test('getNextDefaultNodeId takes the last added primary node on activeLevel and increments by 1 while ignoring drop nodes', () => {
+  const positions = {
+    Z999: { level: 'Level 1' },
+    L10234: { level: 'Level 1' },
+    DROP_1: { level: 'Level 1', parent_node_id: 'L10234' },
+    L20500: { level: 'Level 2' },
+  };
+
+  assert.equal(getLastAddedNodeId(positions, 'Level 1'), 'L10234');
+  assert.equal(getNextDefaultNodeId(positions, 'Level 1'), 'L10235');
+});
+
+test('getNextDefaultNodeId honors explicitLastAddedNodeId including pure numeric tags and skips existing placed IDs', () => {
+  assert.equal(getNextDefaultNodeId(undefined, 'Level 1', '101'), '102');
+
+  const positions = {
+    '101': { level: 'Level 1' },
+    '102': { level: 'Level 1' },
+    '103': { level: 'Level 1' },
+  };
+  assert.equal(getLastAddedNodeId(positions, 'Level 1', '101'), '101');
+  assert.equal(getNextDefaultNodeId(positions, 'Level 1', '101'), '104');
+});
+
+test('resolveNodeLabelOffset places default label directly above node on screen across all rotations', () => {
+  for (const rot of [0, 90, 180, 270]) {
+    const intrinsicOffset = resolveNodeLabelOffset(undefined, rot);
+    const screenOffset = intrinsicToScreen(intrinsicOffset, { x: 0, y: 0 }, 1, rot);
+    assert.equal(Math.round(screenOffset.x) || 0, 0, `Expected screenX=0 at rotation ${rot}`);
+    assert.equal(Math.round(screenOffset.y) || 0, -16, `Expected screenY=-16 at rotation ${rot}`);
+  }
+});
+
+test('resolveNodeLabelOffset pushes overlapping offsets above or under node while preserving far-dragged offsets', () => {
+  // Intrinsic { x: 0, y: -12 } under 90°/270° rotation places screenY=0 right over the dot -> push to screenY=-16
+  for (const rot of [90, 270]) {
+    const pushed = resolveNodeLabelOffset({ x: 0, y: -12 }, rot, 48);
+    const screenPushed = intrinsicToScreen(pushed, { x: 0, y: 0 }, 1, rot);
+    assert.equal(Math.round(screenPushed.y) || 0, -16);
+  }
+
+  // Slight downward offset inside node dot -> push cleanly below node (screenY = +16)
+  const under = resolveNodeLabelOffset({ x: 0, y: 3 }, 0, 48);
+  assert.deepEqual(under, { x: 0, y: 16 });
+
+  // Far-dragged offset outside dot clearance is preserved untouched
+  const custom = resolveNodeLabelOffset({ x: 45, y: -28 }, 0, 48);
+  assert.deepEqual(custom, { x: 45, y: -28 });
+});
+
+test('computeDefaultDropBoxPosition places to the right when room exists at rotation 0', () => {
+  const pos = computeDefaultDropBoxPosition({ x: 400, y: 300 }, 130, 46, { width: 1000, height: 800 }, 0);
+  // offsetX = Math.max(75, Math.round(130/2 + 15)) = 80
+  assert.deepEqual(pos, { x: 480, y: 300 });
+});
+
+test('computeDefaultDropBoxPosition flips left when parent is near the right edge', () => {
+  const pos = computeDefaultDropBoxPosition({ x: 950, y: 300 }, 130, 46, { width: 1000, height: 800 }, 0);
+  // Right (1030) exceeds maxX = 1000 - 65 - 8 = 927; left (870) fits cleanly
+  assert.deepEqual(pos, { x: 870, y: 300 });
+});
+
+test('computeDefaultDropBoxPosition stays inside bounds near top edge across rotation 0 and 270', () => {
+  // At rotation 0 near top-right corner where right/left/up are tight or out of bounds, prefers down
+  const posRot0 = computeDefaultDropBoxPosition({ x: 960, y: 20 }, 130, 46, { width: 1000, height: 800 }, 0);
+  assert.ok(posRot0.x >= 73 && posRot0.x <= 927, `Expected x in [73, 927], got ${posRot0.x}`);
+  assert.ok(posRot0.y >= 31 && posRot0.y <= 769, `Expected y in [31, 769], got ${posRot0.y}`);
+
+  // At rotation 270, screen-right (+offsetX, 0) maps to intrinsic up (0, -offsetX), which would go negative near y=20!
+  // It should flip to screen-left (intrinsic down: y = 20 + 80 = 100) and stay inside drawing bounds.
+  const posRot270 = computeDefaultDropBoxPosition({ x: 400, y: 20 }, 130, 46, { width: 1000, height: 800 }, 270);
+  // Sideways box extents: halfW = 46/2 = 23, halfH = 130/2 = 65 -> minY = 73, maxY = 727
+  assert.ok(posRot270.x >= 31 && posRot270.x <= 969, `Expected x in [31, 969], got ${posRot270.x}`);
+  assert.ok(posRot270.y >= 73 && posRot270.y <= 727, `Expected y in [73, 727], got ${posRot270.y}`);
+});
+
+test('computeDefaultDropBoxPosition clamps inside bounds in a tight corner or small canvas', () => {
+  const pos = computeDefaultDropBoxPosition({ x: 990, y: 10 }, 160, 60, { width: 1000, height: 800 }, 0);
+  // maxX = 1000 - 80 - 8 = 912, minY = 30 + 8 = 38
+  assert.ok(pos.x >= 88 && pos.x <= 912, `Expected x in [88, 912], got ${pos.x}`);
+  assert.ok(pos.y >= 38 && pos.y <= 762, `Expected y in [38, 762], got ${pos.y}`);
+});
+
+
+
 
 
 

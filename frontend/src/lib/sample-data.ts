@@ -18,6 +18,7 @@ export const DEFAULT_PARAMETERS: CalculationParameters = {
   },
   single_core_power_formation: 'trefoil',
   control_cable_laying_method: 'multi_layer',
+  max_tray_width_mm: 600,
 };
 
 export const SAMPLE_BRANCHES: Branch[] = [

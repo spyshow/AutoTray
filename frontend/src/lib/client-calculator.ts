@@ -10,6 +10,9 @@ import {
   Diagnostics,
   BillOfMaterials,
   TrayBomItem,
+  ConduitBomItem,
+  ConduitSizingItem,
+  ConduitType,
   AccessoryBomItem,
   CableBomItem,
   CableFormation,
@@ -28,6 +31,168 @@ import {
 } from './structural-engine';
 
 export const STANDARD_COMMERCIAL_WIDTHS = [50, 75, 100, 150, 200, 300, 400, 450, 500, 600, 700];
+export const DEFAULT_MAX_TRAY_WIDTH_MM = 600;
+
+export const NEC_CONDUIT_TRADE_SIZES = ['1/2"', '3/4"', '1"', '1-1/4"', '1-1/2"', '2"', '2-1/2"', '3"', '3-1/2"', '4"'];
+
+export const NEC_CONDUIT_INTERNAL_AREA_MM2: Record<ConduitType, Record<string, number>> = {
+  EMT: {
+    '1/2"': 196, '3/4"': 343, '1"': 556, '1-1/4"': 968, '1-1/2"': 1314,
+    '2"': 2165, '2-1/2"': 3783, '3"': 5701, '3-1/2"': 7451, '4"': 9521,
+  },
+  RGS: {
+    '1/2"': 204, '3/4"': 353, '1"': 573, '1-1/4"': 984, '1-1/2"': 1333,
+    '2"': 2198, '2-1/2"': 3137, '3"': 4840, '3-1/2"': 6461, '4"': 8316,
+  },
+  PVC: {
+    '1/2"': 184, '3/4"': 327, '1"': 535, '1-1/4"': 938, '1-1/2"': 1282,
+    '2"': 2127, '2-1/2"': 3029, '3"': 4693, '3-1/2"': 6277, '4"': 8091,
+  },
+  FMC: {
+    '1/2"': 204, '3/4"': 344, '1"': 527, '1-1/4"': 824, '1-1/2"': 1198,
+    '2"': 2107, '2-1/2"': 3167, '3"': 4560, '3-1/2"': 6194, '4"': 8107,
+  },
+};
+
+export function necFillLimitPct(cableCount: number): number {
+  if (cableCount <= 1) return 53.0;
+  if (cableCount === 2) return 31.0;
+  return 40.0;
+}
+
+export function sizeConduitCategoryGroup(
+  cablesInCat: Cable[],
+  categoryName: string,
+  conduitType: ConduitType,
+  parameters: CalculationParameters
+): { items: ConduitSizingItem[]; warnings: string[] } {
+  const cType: ConduitType = conduitType in NEC_CONDUIT_INTERNAL_AREA_MM2 ? conduitType : 'EMT';
+  const areaTable = NEC_CONDUIT_INTERNAL_AREA_MM2[cType];
+  const maxArea4in = areaTable['4"'];
+
+  const individualCables: { area: number; tag: string }[] = [];
+  cablesInCat.forEach(c => {
+    const effOd = getEffectiveCableOd(c, parameters);
+    const areaMm2 = (Math.PI * Math.pow(effOd, 2)) / 4.0;
+    const cnt = Math.max(1, c.count || 1);
+    for (let i = 0; i < cnt; i++) {
+      individualCables.push({ area: areaMm2, tag: c.cable_tag });
+    }
+  });
+
+  if (individualCables.length === 0) return { items: [], warnings: [] };
+
+  individualCables.sort((a, b) => b.area - a.area);
+  const warnings: string[] = [];
+  const oversized: { area: number; tag: string }[] = [];
+  const normal: { area: number; tag: string }[] = [];
+  const maxSingleAllowable = maxArea4in * 0.53;
+
+  individualCables.forEach(item => {
+    if (item.area > maxSingleAllowable) {
+      oversized.push(item);
+      warnings.push(
+        `Cable '${item.tag}' (${item.area.toFixed(1)} mm²) exceeds 4" ${cType} 53% NEC limit (${maxSingleAllowable.toFixed(1)} mm²)`
+      );
+    } else {
+      normal.push(item);
+    }
+  });
+
+  const buckets: number[][] = oversized.map(item => [item.area]);
+
+  if (normal.length > 0) {
+    let nConduits = 1;
+    while (true) {
+      const candBuckets: number[][] = Array.from({ length: nConduits }, () => []);
+      const candSums: number[] = Array(nConduits).fill(0);
+
+      for (const item of normal) {
+        let minIdx = 0;
+        for (let idx = 1; idx < nConduits; idx++) {
+          if (candSums[idx] < candSums[minIdx]) minIdx = idx;
+        }
+        candBuckets[minIdx].push(item.area);
+        candSums[minIdx] += item.area;
+      }
+
+      let allFit = true;
+      for (let i = 0; i < nConduits; i++) {
+        if (candBuckets[i].length === 0) continue;
+        const limit = necFillLimitPct(candBuckets[i].length) / 100.0;
+        if (candSums[i] > maxArea4in * limit) {
+          allFit = false;
+          break;
+        }
+      }
+
+      if (allFit || nConduits >= normal.length) {
+        candBuckets.forEach(bList => {
+          if (bList.length > 0) buckets.push(bList);
+        });
+        break;
+      }
+      nConduits++;
+    }
+  }
+
+  const grouped = new Map<string, ConduitSizingItem>();
+  buckets.forEach(bList => {
+    const k = bList.length;
+    const bArea = bList.reduce((s, v) => s + v, 0);
+    const limitPct = necFillLimitPct(k);
+    const limitFrac = limitPct / 100.0;
+
+    let chosenTs = '4"';
+    for (const ts of NEC_CONDUIT_TRADE_SIZES) {
+      if (bArea <= areaTable[ts] * limitFrac) {
+        chosenTs = ts;
+        break;
+      }
+    }
+
+    const internalArea = areaTable[chosenTs];
+    const fillPct = Number(((bArea / internalArea) * 100.0).toFixed(1));
+
+    const existing = grouped.get(chosenTs);
+    if (!existing) {
+      grouped.set(chosenTs, {
+        category: categoryName,
+        conduit_type: cType,
+        trade_size: chosenTs,
+        quantity: 1,
+        cable_count: k,
+        cable_area_mm2: Number(bArea.toFixed(2)),
+        internal_area_mm2: internalArea,
+        nec_limit_pct: limitPct,
+        fill_pct: fillPct,
+      });
+    } else {
+      existing.quantity += 1;
+      existing.cable_count += k;
+      existing.cable_area_mm2 = Number((existing.cable_area_mm2 + bArea).toFixed(2));
+      existing.nec_limit_pct = Math.min(existing.nec_limit_pct, limitPct);
+      existing.fill_pct = Math.max(existing.fill_pct, fillPct);
+    }
+  });
+
+  const items = Array.from(grouped.values()).sort(
+    (a, b) => NEC_CONDUIT_TRADE_SIZES.indexOf(a.trade_size) - NEC_CONDUIT_TRADE_SIZES.indexOf(b.trade_size)
+  );
+  return { items, warnings };
+}
+
+export function formatConduitSummary(conduits: ConduitSizingItem[]): string {
+  if (conduits.length === 0) return '';
+  if (conduits.length === 1) {
+    const c = conduits[0];
+    return `${c.quantity} × ${c.trade_size} ${c.conduit_type}`;
+  }
+  const catShort: Record<string, string> = { power: 'P', control: 'C', data: 'D', empty: 'Empty' };
+  return conduits
+    .map(c => `${c.quantity} × ${c.trade_size} ${c.conduit_type} (${catShort[c.category] || c.category.slice(0, 1).toUpperCase()})`)
+    .join(' + ');
+}
 
 export function getEffectiveCableOd(cable: Cable, params: CalculationParameters): number {
   if (cable.od_mm !== undefined && cable.od_mm !== null && !isNaN(cable.od_mm) && cable.od_mm > 0) {
@@ -263,7 +428,11 @@ export function solveRoutingAndSizingClient(
         const newDist = distances.get(current)! + edge.weight;
         if (newDist < distances.get(edge.target)!) {
           distances.set(edge.target, newDist);
-          previous.set(edge.target, { node: current, branchId: edge.branch.branch_id, length: edge.weight });
+          previous.set(edge.target, {
+            node: current,
+            branchId: edge.branch.branch_id,
+            length: edge.weight + (edge.branch.extra_cable_m ?? 0),
+          });
         }
       }
     }
@@ -338,8 +507,9 @@ export function solveRoutingAndSizingClient(
       const localBranches = selfLoopBranches.get(src);
       if (localBranches && localBranches.length > 0) {
         const localB = localBranches[0];
+        const localLen = localB.length_m + (localB.extra_cable_m ?? 0);
         branchRoutedCables.get(localB.branch_id)?.push(c);
-        totalCableLengthRouted += localB.length_m * c.count;
+        totalCableLengthRouted += localLen * c.count;
         cableRoutingResults.push({
           cable_tag: c.cable_tag,
           source_node: src,
@@ -350,7 +520,7 @@ export function solveRoutingAndSizingClient(
           status: 'ROUTED',
           path_nodes: [src],
           path_branches: [localB.branch_id],
-          total_length_m: Math.round(localB.length_m * 100) / 100,
+          total_length_m: Math.round(localLen * 100) / 100,
           source_panel: c.source_panel,
           dest_panel: c.dest_panel,
         });
@@ -442,6 +612,121 @@ export function solveRoutingAndSizingClient(
     const pwrCount = pwr.reduce((sum, c) => sum + c.count, 0);
     const ctrlCount = ctrl.reduce((sum, c) => sum + c.count, 0);
     const dataCount = data.reduce((sum, c) => sum + c.count, 0);
+    const racewayType = (b.raceway_type || 'tray') === 'conduit' ? 'conduit' : 'tray';
+
+    if (racewayType === 'conduit') {
+      const rawCType = String(b.conduit_type || parameters.default_conduit_type || 'EMT').toUpperCase();
+      const cType: ConduitType = (rawCType in NEC_CONDUIT_INTERNAL_AREA_MM2 ? rawCType : 'EMT') as ConduitType;
+      const areaTable = NEC_CONDUIT_INTERNAL_AREA_MM2[cType];
+      const conduitsList: ConduitSizingItem[] = [];
+      const branchWarnings: string[] = [];
+      let status = 'OK';
+      let fillPct = 0;
+
+      if (totalCables === 0) {
+        conduitsList.push({
+          category: 'empty',
+          conduit_type: cType,
+          trade_size: '1/2"',
+          quantity: 1,
+          cable_count: 0,
+          cable_area_mm2: 0,
+          internal_area_mm2: areaTable['1/2"'],
+          nec_limit_pct: 53,
+          fill_pct: 0,
+        });
+        status = 'EMPTY';
+      } else {
+        for (const [catCables, catLabel] of [
+          [pwr, 'power'],
+          [ctrl, 'control'],
+          [data, 'data'],
+        ] as [Cable[], string][]) {
+          if (catCables.length > 0) {
+            const { items, warnings } = sizeConduitCategoryGroup(catCables, catLabel, cType, parameters);
+            conduitsList.push(...items);
+            branchWarnings.push(...warnings);
+          }
+        }
+        fillPct = conduitsList.reduce((m, ci) => Math.max(m, ci.fill_pct), 0);
+      }
+
+      if (fillPct > maxFillPct && totalCables > 0) {
+        maxFillPct = fillPct;
+        maxFillBranchId = b.branch_id;
+      }
+
+      const cablesDetail: CableRoutedDetail[] = routedList.map(c => {
+        const effOd = getEffectiveCableOd(c, parameters);
+        const cArea = (Math.PI * Math.pow(effOd, 2) / 4.0) * c.count;
+        const cWtM = resolveCableWeightKgM(c);
+        const cTotWt = Math.round(cWtM * b.length_m * c.count * 100) / 100;
+        return {
+          cable_tag: c.cable_tag,
+          source_node: c.source_node,
+          dest_node: c.dest_node,
+          cable_type: c.cable_type,
+          od_mm: effOd,
+          count: c.count,
+          width_contribution_mm: Number(cArea.toFixed(2)),
+          formation: undefined,
+          source_panel: c.source_panel,
+          dest_panel: c.dest_panel,
+          weight_kg_m: Number(cWtM.toFixed(3)),
+          total_weight_kg: cTotWt,
+        };
+      });
+
+      const uniqueCablesRouted = Array.from(new Set(routedList.map(c => c.cable_tag)));
+      const cableLoadKgM = b.weight_override_kg_m !== undefined && b.weight_override_kg_m > 0
+        ? Number(b.weight_override_kg_m)
+        : Number(routedList.reduce((sum, c) => sum + resolveCableWeightKgM(c) * c.count, 0).toFixed(2));
+      const safetyMargin = (parameters.structural_safety_margin_pct ?? 15.0) / 100.0;
+      const totalDesignLoadKgM = Number((cableLoadKgM * (1.0 + safetyMargin)).toFixed(2));
+      const spanM = cType === 'FMC' ? 1.5 : 3.0;
+      const totalConduitsQty = conduitsList.reduce((s, ci) => s + ci.quantity, 0);
+      const suppCount = Math.max(1, Math.ceil(b.length_m / spanM)) * Math.max(1, totalConduitsQty);
+      const mType = b.mounting_type || parameters.default_mounting_type || 'ceiling_trapeze';
+      const totalAreaMm2 = Number(conduitsList.reduce((s, ci) => s + ci.cable_area_mm2, 0).toFixed(1));
+
+      branchResults.push({
+        branch_id: b.branch_id,
+        node_from: b.node_from,
+        node_to: b.node_to,
+        level: b.level,
+        branch_type: b.branch_type,
+        raceway_type: 'conduit',
+        conduit_type: cType,
+        conduits: conduitsList,
+        conduit_summary: formatConduitSummary(conduitsList),
+        length_m: Number(b.length_m.toFixed(2)),
+        tray_height_mm: 0,
+        cable_count: totalCables,
+        power_cables_count: pwrCount,
+        control_cables_count: ctrlCount,
+        data_cables_count: dataCount,
+        power_width_mm: 0,
+        control_width_mm: 0,
+        data_width_mm: 0,
+        barrier_width_mm: 0,
+        calculated_width_mm: totalAreaMm2,
+        recommended_commercial_width_mm: 0,
+        tray_tiers: 0,
+        fill_ratio_pct: Number(fillPct.toFixed(1)),
+        cables_routed: uniqueCablesRouted,
+        cables_detail: cablesDetail,
+        status,
+        warnings: branchWarnings,
+        cable_load_kg_m: cableLoadKgM,
+        tray_dead_load_kg_m: 0,
+        total_load_kg_m: totalDesignLoadKgM,
+        recommended_support_span_m: spanM,
+        supports_count: suppCount,
+        support_mounting_type: mType,
+        load_utilization_pct: 0,
+      });
+      return;
+    }
 
     // Power (Single Layer with 2x OD spacing for multi-core, or Trefoil / Flat Touching / Flat Spaced for 1-core)
     const branchWarnings: string[] = [];
@@ -534,27 +819,37 @@ export function solveRoutingAndSizingClient(
       };
     });
 
-    const minStdWidth = STANDARD_COMMERCIAL_WIDTHS[0];
-    const maxStdWidth = STANDARD_COMMERCIAL_WIDTHS[STANDARD_COMMERCIAL_WIDTHS.length - 1];
+    const rawMaxW = Number(parameters.max_tray_width_mm ?? DEFAULT_MAX_TRAY_WIDTH_MM) || DEFAULT_MAX_TRAY_WIDTH_MM;
+    const allowedWidths = STANDARD_COMMERCIAL_WIDTHS.filter(w => w <= rawMaxW);
+    if (allowedWidths.length === 0) {
+      allowedWidths.push(STANDARD_COMMERCIAL_WIDTHS[0]);
+    }
+    const minStdWidth = allowedWidths[0];
+    const maxStdWidth = allowedWidths[allowedWidths.length - 1];
 
     let recWidth = minStdWidth;
+    let trayTiers = 1;
     let fillPct = 0;
     let status = 'OK';
 
     if (totalCables === 0) {
       recWidth = minStdWidth;
+      trayTiers = 1;
       fillPct = 0;
       status = 'EMPTY';
     } else {
-      const match = STANDARD_COMMERCIAL_WIDTHS.find(w => w >= calculatedWidth);
+      const match = allowedWidths.find(w => w >= calculatedWidth);
       if (match !== undefined) {
         recWidth = match;
+        trayTiers = 1;
         status = 'OK';
         fillPct = Number(((calculatedWidth / recWidth) * 100).toFixed(1));
       } else {
-        recWidth = maxStdWidth;
+        trayTiers = Math.max(2, Math.ceil(calculatedWidth / maxStdWidth));
+        const perTierWidth = calculatedWidth / trayTiers;
+        recWidth = allowedWidths.find(w => w >= perTierWidth) ?? maxStdWidth;
         status = 'OVERFILL_SPLIT_TIER';
-        fillPct = Number(((calculatedWidth / maxStdWidth) * 100).toFixed(1));
+        fillPct = Number(((calculatedWidth / (trayTiers * recWidth)) * 100).toFixed(1));
         overfilledCount++;
       }
     }
@@ -577,12 +872,15 @@ export function solveRoutingAndSizingClient(
     const hasCover = Boolean(nodeConfigs && (
       nodeConfigs[b.node_from]?.include_cover || nodeConfigs[b.node_to]?.include_cover
     ));
-    const trayDeadLoadKgM = calculateTrayDeadLoadKgM(recWidth, trayH, sheetThk, hasCover);
+    const singleTrayDeadLoadKgM = calculateTrayDeadLoadKgM(recWidth, trayH, sheetThk, hasCover);
+    const trayDeadLoadKgM = Number((singleTrayDeadLoadKgM * trayTiers).toFixed(2));
+    const cableLoadPerTier = cableLoadKgM / trayTiers;
+    const perTierDesignLoadKgM = Number(((cableLoadPerTier * (1.0 + safetyMargin)) + singleTrayDeadLoadKgM).toFixed(2));
     const totalDesignLoadKgM = Number(((cableLoadKgM * (1.0 + safetyMargin)) + trayDeadLoadKgM).toFixed(2));
 
-    const spanRating = calculateOptimalSupportSpan(totalDesignLoadKgM, trayH);
+    const spanRating = calculateOptimalSupportSpan(perTierDesignLoadKgM, trayH);
     const nearFittingCount = ((adj.get(b.node_from)?.length || 0) >= 2 ? 1 : 0) + ((adj.get(b.node_to)?.length || 0) >= 2 ? 1 : 0);
-    const suppCount = calculateBranchSupportsCount(b.length_m, spanRating.span_m, nearFittingCount > 0 ? 1 : 0);
+    const suppCount = calculateBranchSupportsCount(b.length_m, spanRating.span_m, nearFittingCount > 0 ? 1 : 0) * trayTiers;
     const mType = b.mounting_type || parameters.default_mounting_type || 'ceiling_trapeze';
 
     branchResults.push({
@@ -591,6 +889,10 @@ export function solveRoutingAndSizingClient(
       node_to: b.node_to,
       level: b.level,
       branch_type: b.branch_type,
+      raceway_type: 'tray',
+      conduit_type: null,
+      conduits: [],
+      conduit_summary: null,
       length_m: Number(b.length_m.toFixed(2)),
       tray_height_mm: trayH,
       cable_count: totalCables,
@@ -603,6 +905,7 @@ export function solveRoutingAndSizingClient(
       barrier_width_mm: barrierWidth,
       calculated_width_mm: Number(calculatedWidth.toFixed(1)),
       recommended_commercial_width_mm: recWidth,
+      tray_tiers: trayTiers,
       fill_ratio_pct: fillPct,
       cables_routed: uniqueCablesRouted,
       cables_detail: cablesDetail,
@@ -619,7 +922,9 @@ export function solveRoutingAndSizingClient(
   });
 
   const totalRouted = cables.length - unroutedCables.length;
-  const totalTrayLength = branches.reduce((sum, b) => sum + b.length_m, 0);
+  const totalTrayLength = branches
+    .filter(b => (b.raceway_type || 'tray') !== 'conduit')
+    .reduce((sum, b) => sum + b.length_m, 0);
 
   // Compute disconnected nodes in client engine (nodes not in main connected component)
   const visited = new Set<string>();
@@ -677,6 +982,8 @@ export function solveRoutingAndSizingClient(
   );
 
   const bom = generateBillOfMaterialsClient(parameters, branchResults, cableRoutingResults, calculatedNodes);
+  summary.total_tray_length_m = bom.total_tray_length_m;
+  summary.total_conduit_length_m = bom.total_conduit_length_m;
 
   return {
     summary,
@@ -694,6 +1001,9 @@ export function generateBillOfMaterialsClient(
   cables: CableRoutingResult[],
   nodeFittings?: CalculatedNodeFitting[]
 ): BillOfMaterials {
+  const trayBranches = branches.filter(b => (b.raceway_type || 'tray') !== 'conduit');
+  const conduitBranches = branches.filter(b => b.raceway_type === 'conduit');
+
   const trayGroups = new Map<string, {
     width_mm: number;
     height_mm: number;
@@ -705,8 +1015,10 @@ export function generateBillOfMaterialsClient(
   let totalTrayLen = 0;
   let totalSections = 0;
 
-  branches.forEach(b => {
+  trayBranches.forEach(b => {
     const type = (b.branch_type.toLowerCase().includes('vert') || b.branch_type.toLowerCase().includes('riser')) ? 'vertical' : 'horizontal';
+    const tiers = Math.max(1, Number(b.tray_tiers ?? 1) || 1);
+    const runLen = b.length_m * tiers;
     const key = `${b.recommended_commercial_width_mm}_${b.tray_height_mm}_${type}`;
     if (!trayGroups.has(key)) {
       trayGroups.set(key, {
@@ -718,9 +1030,9 @@ export function generateBillOfMaterialsClient(
       });
     }
     const item = trayGroups.get(key)!;
-    item.total_length_m += b.length_m;
-    item.branch_count += 1;
-    totalTrayLen += b.length_m;
+    item.total_length_m += runLen;
+    item.branch_count += tiers;
+    totalTrayLen += runLen;
   });
 
   const trayItems: TrayBomItem[] = Array.from(trayGroups.values())
@@ -738,34 +1050,95 @@ export function generateBillOfMaterialsClient(
     })
     .sort((a, b) => a.width_mm - b.width_mm || a.branch_type.localeCompare(b.branch_type));
 
-  const totalJoints = branches.reduce((sum, b) => sum + Math.max(0, Math.ceil(b.length_m / 3.0) - 1), 0);
-  const totalConnectionJoints = branches.length > 0 ? Math.max(branches.length, totalJoints + branches.length) : 0;
-  const couplerQty = totalConnectionJoints * 2;
-  const hardwareBoltsQty = couplerQty * 4;
+  // Conduits BOM
+  const conduitGroups = new Map<string, {
+    conduit_type: string;
+    trade_size: string;
+    total_length_m: number;
+    branch_count: number;
+  }>();
+  let totalConduitLen = 0;
+  let totalConduitSticks = 0;
 
-  const accessories: AccessoryBomItem[] = [
-    {
-      item_name: 'Straight Splice Coupler Plates',
-      category: 'Coupler',
-      description: 'Galvanized steel side-rail coupler plates (2 per standard 3m joint/connection)',
-      quantity: couplerQty,
-      unit: 'pcs',
-    },
-    {
-      item_name: 'Joint Hardware Sets (M8x20 Bolts & Flange Nuts)',
-      category: 'Hardware',
-      description: 'High-tensile zinc-plated fasteners for coupler plates (4 bolts per plate)',
-      quantity: hardwareBoltsQty,
-      unit: 'sets',
-    },
-  ];
+  conduitBranches.forEach(b => {
+    (b.conduits || []).forEach(ci => {
+      const key = `${ci.conduit_type}_${ci.trade_size}`;
+      if (!conduitGroups.has(key)) {
+        conduitGroups.set(key, {
+          conduit_type: ci.conduit_type,
+          trade_size: ci.trade_size,
+          total_length_m: 0,
+          branch_count: 0,
+        });
+      }
+      const g = conduitGroups.get(key)!;
+      const runLen = b.length_m * ci.quantity;
+      g.total_length_m += runLen;
+      g.branch_count += ci.quantity;
+      totalConduitLen += runLen;
+    });
+  });
 
-  // Sized support hardware (Ceiling Trapeze Hangers / Cantilever Wall Brackets)
-  const supportAccessories = generateStructuralSupportAccessories(branches);
+  const conduitItems: ConduitBomItem[] = Array.from(conduitGroups.values())
+    .sort(
+      (a, b) =>
+        a.conduit_type.localeCompare(b.conduit_type) ||
+        NEC_CONDUIT_TRADE_SIZES.indexOf(a.trade_size) - NEC_CONDUIT_TRADE_SIZES.indexOf(b.trade_size)
+    )
+    .map(data => {
+      const tLen = Number(data.total_length_m.toFixed(2));
+      const sticks = tLen > 0 ? Math.ceil(tLen / 3.0) : 0;
+      totalConduitSticks += sticks;
+      const notes = data.conduit_type === 'FMC'
+        ? `Nominal 3.0m unit — Trade Size ${data.trade_size} Flexible Metallic Conduit (FMC)`
+        : `Standard 3.0m (10ft) per conduit — Trade Size ${data.trade_size} ${data.conduit_type}`;
+      return {
+        conduit_type: data.conduit_type,
+        trade_size: data.trade_size,
+        total_length_m: tLen,
+        sticks_3m: sticks,
+        branch_count: data.branch_count,
+        notes,
+      };
+    });
+
+  const accessories: AccessoryBomItem[] = [];
+  if (trayBranches.length > 0) {
+    const totalJoints = trayBranches.reduce(
+      (sum, b) => sum + Math.max(0, Math.ceil(b.length_m / 3.0) - 1) * Math.max(1, Number(b.tray_tiers ?? 1) || 1),
+      0
+    );
+    const totalTierBranches = trayBranches.reduce(
+      (sum, b) => sum + Math.max(1, Number(b.tray_tiers ?? 1) || 1),
+      0
+    );
+    const totalConnectionJoints = Math.max(totalTierBranches, totalJoints + totalTierBranches);
+    const couplerQty = totalConnectionJoints * 2;
+    const hardwareBoltsQty = couplerQty * 4;
+    accessories.push(
+      {
+        item_name: 'Straight Splice Coupler Plates',
+        category: 'Coupler',
+        description: 'Galvanized steel side-rail coupler plates (2 per standard 3m joint/connection)',
+        quantity: couplerQty,
+        unit: 'pcs',
+      },
+      {
+        item_name: 'Joint Hardware Sets (M8x20 Bolts & Flange Nuts)',
+        category: 'Hardware',
+        description: 'High-tensile zinc-plated fasteners for coupler plates (4 bolts per plate)',
+        quantity: hardwareBoltsQty,
+        unit: 'sets',
+      }
+    );
+  }
+
+  // Sized support hardware (Ceiling Trapeze Hangers / Cantilever Wall Brackets) for tray branches only
+  const supportAccessories = generateStructuralSupportAccessories(trayBranches);
   accessories.push(...supportAccessories);
 
-  if (parameters.add_metallic_divider && branches.length > 0) {
-    const dividerLen = branches.reduce((sum, b) => {
+  if (parameters.add_metallic_divider && trayBranches.length > 0) {
+    const dividerLen = trayBranches.reduce((sum, b) => {
       if (b.power_cables_count > 0 && (b.control_cables_count + b.data_cables_count) > 0) {
         return sum + b.length_m;
       }
@@ -782,6 +1155,25 @@ export function generateBillOfMaterialsClient(
       });
     }
   }
+
+  conduitItems.forEach(cItem => {
+    accessories.push({
+      item_name: `${cItem.conduit_type} Conduit Coupling (${cItem.trade_size})`,
+      category: 'Conduit Fitting',
+      description: `Threaded/compression inline coupling for ${cItem.trade_size} ${cItem.conduit_type} conduit (1 per 3.0m length)`,
+      quantity: cItem.sticks_3m,
+      unit: 'pcs',
+    });
+    const clampSpan = cItem.conduit_type === 'FMC' ? 1.5 : 3.0;
+    const clampQty = cItem.total_length_m > 0 ? Math.max(1, Math.ceil(cItem.total_length_m / clampSpan)) : 0;
+    accessories.push({
+      item_name: `Conduit Saddle Clamp / Strap (${cItem.trade_size} ${cItem.conduit_type})`,
+      category: 'Conduit Support',
+      description: `Galvanized mounting strap & anchor hardware for ${cItem.trade_size} ${cItem.conduit_type} conduit`,
+      quantity: clampQty,
+      unit: 'pcs',
+    });
+  });
 
   const cableGroups = new Map<string, { cable_type: string; cable_count: number; total_routed_length_m: number }>();
   let totalCableLen = 0;
@@ -819,19 +1211,22 @@ export function generateBillOfMaterialsClient(
       .toFixed(2)
   );
   const totalTrayWeightKg = Number(
-    branches.reduce((sum, b) => sum + (b.tray_dead_load_kg_m ?? 0) * b.length_m, 0).toFixed(2)
+    trayBranches.reduce((sum, b) => sum + (b.tray_dead_load_kg_m ?? 0) * b.length_m, 0).toFixed(2)
   );
   const totalInstallationWeightKg = Number((totalCableWeightKg + totalTrayWeightKg).toFixed(2));
-  const totalSupportsCount = branches.reduce((sum, b) => sum + (b.supports_count ?? 0), 0);
+  const totalSupportsCount = trayBranches.reduce((sum, b) => sum + (b.supports_count ?? 0), 0);
 
   return {
     trays: trayItems,
+    conduits: conduitItems,
     accessories,
     cables_summary: cablesSummary,
     fittings,
     reducers,
     total_tray_length_m: Number(totalTrayLen.toFixed(2)),
     total_sections_3m: totalSections,
+    total_conduit_length_m: Number(totalConduitLen.toFixed(2)),
+    total_conduit_sticks_3m: totalConduitSticks,
     total_cable_length_m: Number(totalCableLen.toFixed(2)),
     total_fittings_count: totalFittingsCount,
     total_reducers_count: totalReducersCount,

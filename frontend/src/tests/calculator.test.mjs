@@ -451,19 +451,33 @@ function calculateBranchSizing(params, branches, cables) {
       };
     });
 
-    let recWidth = 50;
+    const rawMaxW = Number(params.max_tray_width_mm ?? 600) || 600;
+    const allowedWidths = STANDARD_COMMERCIAL_WIDTHS.filter(w => w <= rawMaxW);
+    if (allowedWidths.length === 0) allowedWidths.push(STANDARD_COMMERCIAL_WIDTHS[0]);
+    const maxStdWidth = allowedWidths[allowedWidths.length - 1];
+
+    let recWidth = allowedWidths[0];
+    let trayTiers = 1;
+    let fillPct = 0;
     let status = 'OK';
     if (routedList.length === 0) {
-      recWidth = 50;
+      recWidth = allowedWidths[0];
+      trayTiers = 1;
+      fillPct = 0;
       status = 'EMPTY';
     } else {
-      const match = STANDARD_COMMERCIAL_WIDTHS.find(w => w >= calcWidth);
+      const match = allowedWidths.find(w => w >= calcWidth);
       if (match !== undefined) {
         recWidth = match;
+        trayTiers = 1;
         status = 'OK';
+        fillPct = Number(((calcWidth / recWidth) * 100).toFixed(1));
       } else {
-        recWidth = 700;
+        trayTiers = Math.max(2, Math.ceil(calcWidth / maxStdWidth));
+        const perTierWidth = calcWidth / trayTiers;
+        recWidth = allowedWidths.find(w => w >= perTierWidth) ?? maxStdWidth;
         status = 'OVERFILL_SPLIT_TIER';
+        fillPct = Number(((calcWidth / (trayTiers * recWidth)) * 100).toFixed(1));
       }
     }
 
@@ -471,6 +485,8 @@ function calculateBranchSizing(params, branches, cables) {
       branch_id: b.branch_id,
       calculated_width_mm: Number(calcWidth.toFixed(1)),
       recommended_commercial_width_mm: recWidth,
+      tray_tiers: trayTiers,
+      fill_ratio_pct: fillPct,
       status,
       cables_count: routedList.reduce((s, c) => s + c.count, 0),
       cable_count: routedList.reduce((s, c) => s + c.count, 0),
@@ -566,16 +582,94 @@ test('Multi-level riser routing across 3 levels', () => {
   assert.equal(res[2].cables_count, 1);
 });
 
-test('Overfill split tier when width exceeds 700mm', () => {
+test('Overfill split tier when width exceeds default 600mm (balanced 2 x 450mm)', () => {
   const params = { spare_margin_pct: 0.0, control_fill_pct: 40.0, default_tray_height_mm: 60.0, add_metallic_divider: false, divider_width_mm: 15.0 };
   const branches = [{ branch_id: 'B1', node_from: 'A', node_to: 'B', length_m: 10.0 }];
-  // 12 cables * 35mm * 2 = 840mm > 700mm
+  // 12 cables * 35mm * 2 = 840mm > 600mm -> 2 x 450mm (93.3% fill)
   const cables = [{ cable_tag: 'HEAVY', source_node: 'A', dest_node: 'B', cable_type: 'power', od_mm: 35.0, count: 12 }];
 
   const res = calculateBranchSizing(params, branches, cables);
-  assert.ok(res[0].calculated_width_mm > 700);
-  assert.equal(res[0].recommended_commercial_width_mm, 700);
+  assert.ok(res[0].calculated_width_mm > 600);
+  assert.equal(res[0].tray_tiers, 2);
+  assert.equal(res[0].recommended_commercial_width_mm, 450);
+  assert.equal(res[0].fill_ratio_pct, 93.3);
   assert.equal(res[0].status, 'OVERFILL_SPLIT_TIER');
+});
+
+test('Balanced split 850mm -> 2 x 450mm and configurable max_tray_width_mm 700 vs 600', () => {
+  const branches = [{ branch_id: 'B1', node_from: 'A', node_to: 'B', length_m: 10.0 }];
+
+  // 850mm with default 600mm max -> 2 x 450mm (94.4%)
+  const res850 = calculateBranchSizing(
+    { spare_margin_pct: 0.0, control_fill_pct: 40.0, default_tray_height_mm: 60.0 },
+    branches,
+    [{ cable_tag: 'P850', source_node: 'A', dest_node: 'B', cable_type: 'power', od_mm: 42.5, count: 10 }]
+  );
+  assert.equal(res850[0].calculated_width_mm, 850.0);
+  assert.equal(res850[0].tray_tiers, 2);
+  assert.equal(res850[0].recommended_commercial_width_mm, 450);
+  assert.equal(res850[0].fill_ratio_pct, 94.4);
+  assert.equal(res850[0].status, 'OVERFILL_SPLIT_TIER');
+
+  // 650mm with max_tray_width_mm=700 -> 1 x 700mm (OK), with max=600 -> 2 x 400mm
+  const cables650 = [{ cable_tag: 'P650', source_node: 'A', dest_node: 'B', cable_type: 'power', od_mm: 32.5, count: 10 }];
+  const res700 = calculateBranchSizing(
+    { spare_margin_pct: 0.0, control_fill_pct: 40.0, default_tray_height_mm: 60.0, max_tray_width_mm: 700 },
+    branches,
+    cables650
+  );
+  assert.equal(res700[0].tray_tiers, 1);
+  assert.equal(res700[0].recommended_commercial_width_mm, 700);
+  assert.equal(res700[0].fill_ratio_pct, 92.9);
+  assert.equal(res700[0].status, 'OK');
+
+  const res600 = calculateBranchSizing(
+    { spare_margin_pct: 0.0, control_fill_pct: 40.0, default_tray_height_mm: 60.0, max_tray_width_mm: 600 },
+    branches,
+    cables650
+  );
+  assert.equal(res600[0].tray_tiers, 2);
+  assert.equal(res600[0].recommended_commercial_width_mm, 400);
+  assert.equal(res600[0].fill_ratio_pct, 81.3);
+  assert.equal(res600[0].status, 'OVERFILL_SPLIT_TIER');
+});
+
+test('Multi-tier BOM aggregation scales tray length and 3m sections by tray_tiers', () => {
+  const branchResults = [
+    {
+      branch_id: 'BR_2TIER',
+      recommended_commercial_width_mm: 450,
+      tray_tiers: 2,
+      tray_height_mm: 60,
+      branch_type: 'horizontal',
+      length_m: 10.0,
+    },
+  ];
+  const trayGroups = new Map();
+  let totalTrayLen = 0;
+  branchResults.forEach(b => {
+    const tiers = Math.max(1, Number(b.tray_tiers ?? 1) || 1);
+    const runLen = b.length_m * tiers;
+    const key = `${b.recommended_commercial_width_mm}_${b.tray_height_mm}_${b.branch_type}`;
+    if (!trayGroups.has(key)) {
+      trayGroups.set(key, {
+        width_mm: b.recommended_commercial_width_mm,
+        height_mm: b.tray_height_mm,
+        branch_type: b.branch_type,
+        total_length_m: 0,
+        branch_count: 0,
+      });
+    }
+    const item = trayGroups.get(key);
+    item.total_length_m += runLen;
+    item.branch_count += tiers;
+    totalTrayLen += runLen;
+  });
+  const tray450 = trayGroups.get('450_60_horizontal');
+  assert.equal(totalTrayLen, 20.0);
+  assert.equal(tray450.total_length_m, 20.0);
+  assert.equal(tray450.branch_count, 2);
+  assert.equal(Math.ceil(tray450.total_length_m / 3.0), 7);
 });
 
 test('Zero tray height does not crash or divide by zero', () => {

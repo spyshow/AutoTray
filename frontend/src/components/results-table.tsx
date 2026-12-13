@@ -195,21 +195,28 @@ export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableP
       },
       {
         accessorKey: 'level',
-        header: 'Level',
+        header: 'Level / Raceway',
         cell: ({ row }) => {
           const lvl = row.original.level;
           const isRiser = row.original.branch_type === 'vertical' || lvl.toLowerCase().includes('transition');
-          if (isRiser) {
-            return (
-              <Badge variant="riser" className="text-[11px] font-normal">
-                Vertical Riser
-              </Badge>
-            );
-          }
+          const isConduit = row.original.raceway_type === 'conduit';
           return (
-            <Badge variant="secondary" className="text-[11px] font-normal">
-              {lvl}
-            </Badge>
+            <div className="flex flex-col gap-1 items-start">
+              {isRiser ? (
+                <Badge variant="riser" className="text-[11px] font-normal">
+                  Vertical Riser
+                </Badge>
+              ) : (
+                <Badge variant="secondary" className="text-[11px] font-normal">
+                  {lvl}
+                </Badge>
+              )}
+              {isConduit && (
+                <Badge variant="outline" className="text-[10px] bg-teal-50 text-teal-800 border-teal-300 font-semibold">
+                  Conduit ({row.original.conduit_type || 'EMT'})
+                </Badge>
+              )}
+            </div>
           );
         },
       },
@@ -256,26 +263,57 @@ export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableP
       },
       {
         accessorKey: 'calculated_width_mm',
-        header: 'Req. Width',
-        cell: ({ row }) => (
-          <div className="text-right font-mono text-slate-700">
-            {row.original.calculated_width_mm} mm
-          </div>
-        ),
+        header: 'Req. Width / Area',
+        cell: ({ row }) => {
+          const isConduit = row.original.raceway_type === 'conduit';
+          return (
+            <div className="text-right font-mono text-slate-700">
+              {row.original.calculated_width_mm} {isConduit ? 'mm²' : 'mm'}
+            </div>
+          );
+        },
       },
       {
         accessorKey: 'recommended_commercial_width_mm',
         header: 'Standard Size',
-        cell: ({ row }) => (
-          <div className="text-center">
-            <span className="inline-block bg-slate-900 text-white font-mono font-bold text-xs px-2 py-0.5 rounded">
-              W: {row.original.recommended_commercial_width_mm} mm
-            </span>
-            <span className="block text-[10px] text-slate-500">
-              H: {row.original.tray_height_mm} mm
-            </span>
-          </div>
-        ),
+        cell: ({ row }) => {
+          if (row.original.raceway_type === 'conduit') {
+            const conduits = row.original.conduits || [];
+            return (
+              <div className="text-center">
+                <span className="inline-block bg-teal-900 text-white font-mono font-bold text-xs px-2 py-0.5 rounded">
+                  {row.original.conduit_summary || 'Conduit'}
+                </span>
+                {conduits.length > 0 && (
+                  <span className="block text-[10px] text-teal-700 mt-0.5">
+                    {conduits.map(c => `${c.category}:${c.trade_size}(${c.fill_pct}%)`).join(' ')}
+                  </span>
+                )}
+              </div>
+            );
+          }
+          const tiers = row.original.tray_tiers ?? 1;
+          const isSplit = tiers > 1;
+          return (
+            <div className="text-center">
+              <span
+                className={`inline-block font-mono font-bold text-xs px-2 py-0.5 rounded ${
+                  isSplit
+                    ? 'bg-indigo-900 text-amber-200 ring-1 ring-amber-400/50'
+                    : 'bg-slate-900 text-white'
+                }`}
+              >
+                {isSplit
+                  ? `${tiers} × ${row.original.recommended_commercial_width_mm} mm`
+                  : `W: ${row.original.recommended_commercial_width_mm} mm`}
+              </span>
+              <span className="block text-[10px] text-slate-500">
+                H: {row.original.tray_height_mm} mm
+                {isSplit && ` • Total: ${tiers * row.original.recommended_commercial_width_mm} mm`}
+              </span>
+            </div>
+          );
+        },
       },
       {
         accessorKey: 'fill_ratio_pct',
@@ -292,11 +330,20 @@ export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableP
         ),
         cell: ({ row }) => {
           const fill = row.original.fill_ratio_pct;
-          const barColor = fill > 90 ? 'bg-red-500' : fill > 70 ? 'bg-amber-500' : 'bg-emerald-500';
+          const isConduit = row.original.raceway_type === 'conduit';
+          const maxNec = isConduit && row.original.conduits && row.original.conduits.length > 0
+            ? Math.min(...row.original.conduits.map(c => c.nec_limit_pct))
+            : null;
+          const barColor = isConduit
+            ? (maxNec !== null && fill > maxNec ? 'bg-red-500' : 'bg-teal-500')
+            : (fill > 90 ? 'bg-red-500' : fill > 70 ? 'bg-amber-500' : 'bg-emerald-500');
           return (
             <div className="w-28 space-y-1 ml-auto">
               <div className="flex justify-between text-xs font-mono font-semibold">
                 <span>{fill}%</span>
+                {maxNec !== null && (
+                  <span className="text-[10px] text-slate-400 font-normal">max {maxNec}%</span>
+                )}
               </div>
               <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
                 <div
@@ -326,13 +373,14 @@ export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableP
           const span = row.original.recommended_support_span_m ?? 2.0;
           const count = row.original.supports_count ?? 1;
           const mType = row.original.support_mounting_type === 'wall_cantilever' ? 'Wall' : 'Ceiling';
+          const isConduit = row.original.raceway_type === 'conduit';
           return (
             <div className="text-center">
               <span className="font-mono font-bold text-xs text-indigo-900 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
                 {load} kg/m
               </span>
               <div className="text-[10px] text-slate-500 mt-0.5">
-                Span: <strong>{span}m</strong> &bull; {count} supp. ({mType})
+                Span: <strong>{span}m</strong> &bull; {count} {isConduit ? 'clamps' : `supp. (${mType})`}
               </div>
             </div>
           );
@@ -353,7 +401,10 @@ export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableP
               )}
               {s === 'OVERFILL_SPLIT_TIER' && (
                 <Badge variant="destructive" className="gap-1 animate-pulse">
-                  <AlertOctagon className="h-3 w-3" /> Overfill Split
+                  <AlertOctagon className="h-3 w-3" />{' '}
+                  {(row.original.tray_tiers ?? 1) > 1
+                    ? `${row.original.tray_tiers}-Tier Split`
+                    : 'Overfill Split'}
                 </Badge>
               )}
               {s !== 'OK' && s !== 'OVERFILL_SPLIT_TIER' && (
@@ -438,7 +489,7 @@ export function ResultsTable({ data, onExportExcel, isExporting }: ResultsTableP
           >
             <option value="ALL">All Statuses</option>
             <option value="OK">OK Only</option>
-            <option value="OVERFILL_SPLIT_TIER">Overfilled Only</option>
+            <option value="OVERFILL_SPLIT_TIER">Multi-Tier Split Only</option>
             <option value="EMPTY">Empty Trays</option>
           </select>
         </div>

@@ -21,7 +21,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Branch, LevelPlanMetadata, NodeCanvasPosition } from '@/lib/types';
-import { ManagedLevelItem } from '@/lib/plan-math';
+import { ManagedLevelItem, getLastLevelElevation } from '@/lib/plan-math';
+
+interface LevelRowState {
+  oldName: string;
+  newName: string;
+  elevationInput: string;
+}
 
 interface ManageLevelsModalProps {
   isOpen: boolean;
@@ -42,15 +48,28 @@ export function ManageLevelsModal({
   floorPlans = {},
   onSave,
 }: ManageLevelsModalProps) {
-  const [items, setItems] = useState<ManagedLevelItem[]>([]);
+  const [items, setItems] = useState<LevelRowState[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setItems(levels.map((lvl) => ({ oldName: lvl, newName: lvl })));
+      setItems(
+        levels.map((lvl) => {
+          const effectiveElev =
+            floorPlans?.[lvl]?.defaultElevationM ?? getLastLevelElevation(nodePositions, lvl);
+          return {
+            oldName: lvl,
+            newName: lvl,
+            elevationInput:
+              effectiveElev !== undefined && !Number.isNaN(effectiveElev)
+                ? String(effectiveElev)
+                : '',
+          };
+        })
+      );
       setErrorMsg(null);
     }
-  }, [isOpen, levels]);
+  }, [isOpen, levels, floorPlans, nodePositions]);
 
   const countsByLevel = useMemo(() => {
     const counts: Record<string, { branches: number; nodes: number }> = {};
@@ -91,6 +110,13 @@ export function ManageLevelsModal({
     setErrorMsg(null);
   };
 
+  const updateElevation = (index: number, value: string) => {
+    setItems((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, elevationInput: value } : item))
+    );
+    setErrorMsg(null);
+  };
+
   const handleAddLevelRow = () => {
     const existingNames = new Set(items.map((i) => i.newName.trim().toLowerCase()));
     let num = items.length + 1;
@@ -99,7 +125,7 @@ export function ManageLevelsModal({
       num += 1;
       candidate = `Level ${num}`;
     }
-    setItems((prev) => [...prev, { oldName: '', newName: candidate }]);
+    setItems((prev) => [...prev, { oldName: '', newName: candidate, elevationInput: '' }]);
     setErrorMsg(null);
   };
 
@@ -111,6 +137,7 @@ export function ManageLevelsModal({
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const seen = new Set<string>();
+    const payload: ManagedLevelItem[] = [];
 
     for (const item of items) {
       const clean = item.newName.trim();
@@ -124,31 +151,50 @@ export function ManageLevelsModal({
         return;
       }
       seen.add(key);
+
+      const trimmedElev = item.elevationInput.trim();
+      let defaultElevationM: number | undefined;
+      if (trimmedElev !== '') {
+        const parsed = Number(trimmedElev);
+        if (!Number.isFinite(parsed)) {
+          setErrorMsg(`Invalid default elevation "${trimmedElev}" for "${clean}". Enter a valid number in meters.`);
+          return;
+        }
+        defaultElevationM = parsed;
+      }
+
+      payload.push({
+        oldName: item.oldName.trim(),
+        newName: clean,
+        defaultElevationM,
+      });
     }
 
-    onSave(
-      items.map((item) => ({
-        oldName: item.oldName.trim(),
-        newName: item.newName.trim(),
-      }))
-    );
+    onSave(payload);
     onClose();
   };
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-lg p-6">
+      <DialogContent className="max-w-xl p-6">
         <DialogHeader>
           <DialogTitle className="text-lg font-semibold flex items-center gap-2">
             <Layers className="w-5 h-5 text-blue-600" />
-            Rename &amp; Reorder Levels
+            Manage Levels &amp; Default Elevations
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Rename levels or adjust their order in the level select menu. Renaming automatically updates all connected branches, placed nodes, and floor plan drawings.
+            Rename levels, adjust select-menu order, or set each level&apos;s default tray elevation (meters). Renaming automatically updates all connected branches, placed nodes, and floor plan drawings.
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-3 my-2">
+          <div className="flex items-center gap-2 px-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            <span className="w-12 shrink-0">Order</span>
+            <span className="flex-1">Level Name</span>
+            <span className="w-28 shrink-0">Default Elev. (m)</span>
+            <span className="w-24 shrink-0 text-right">Status</span>
+          </div>
+
           <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
             {items.map((item, idx) => {
               const counts = item.oldName ? countsByLevel[item.oldName] : undefined;
@@ -197,8 +243,22 @@ export function ManageLevelsModal({
                     />
                   </div>
 
+                  {/* Default Tray Elevation Input */}
+                  <div className="w-28 shrink-0 flex items-center gap-1">
+                    <Input
+                      type="number"
+                      step="0.1"
+                      value={item.elevationInput}
+                      onChange={(e) => updateElevation(idx, e.target.value)}
+                      placeholder="e.g. 3.2"
+                      className="h-8 text-xs font-mono bg-white"
+                      title={`Default tray elevation in meters for ${item.newName || 'this level'}`}
+                    />
+                    <span className="text-[11px] font-mono text-slate-500 shrink-0">m</span>
+                  </div>
+
                   {/* Usage & Plan Status Badges */}
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center justify-end gap-1 w-24 shrink-0">
                     {hasPlan && (
                       <span
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200"

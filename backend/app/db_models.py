@@ -85,6 +85,8 @@ class ProjectParametersModel(Base):
     structural_safety_margin_pct = Column(Float, default=15.0, nullable=False)
     tray_sheet_thickness_mm = Column(Float, default=1.5, nullable=False)
     default_mounting_type = Column(String(32), default="ceiling_trapeze", nullable=False)
+    default_conduit_type = Column(String(32), default="EMT", nullable=False)
+    max_tray_width_mm = Column(Integer, default=600, nullable=False)
 
     project = relationship("ProjectModel", back_populates="parameters")
 
@@ -104,7 +106,10 @@ class BranchModel(Base):
     node_to = Column(String(64), nullable=False)
     level = Column(String(64), default="Level 1", nullable=False)
     branch_type = Column(String(32), default="horizontal", nullable=False)
+    raceway_type = Column(String(32), default="tray", nullable=False)
+    conduit_type = Column(String(32), default="EMT", nullable=True)
     length_m = Column(Float, nullable=False)
+    extra_cable_m = Column(Float, default=0.0, nullable=False)
     tray_height_mm = Column(Float, nullable=True)
     mounting_type = Column(String(64), nullable=True)
     weight_override_kg_m = Column(Float, nullable=True)

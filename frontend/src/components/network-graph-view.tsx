@@ -883,7 +883,11 @@ export function NetworkGraphView({ branches, results, cables }: NetworkGraphView
                     </div>
                     <div>
                       <span className="text-slate-500 block">Commercial Tray:</span>
-                      <span className="font-bold text-blue-600 text-sm font-mono">W: {selectedResult.recommended_commercial_width_mm} mm</span>
+                      <span className="font-bold text-blue-600 text-sm font-mono">
+                        {(selectedResult.tray_tiers ?? 1) > 1
+                          ? `${selectedResult.tray_tiers} × ${selectedResult.recommended_commercial_width_mm} mm`
+                          : `W: ${selectedResult.recommended_commercial_width_mm} mm`}
+                      </span>
                     </div>
                     <div>
                       <span className="text-slate-500 block">Fill Ratio:</span>

@@ -500,7 +500,7 @@ export function NodesFittingsTab({
                                   isMax ? 'bg-blue-200/70 text-blue-800' : 'bg-amber-200/70 text-amber-800'
                                 }`}
                               >
-                                {b.width_mm} mm
+                                {(b.tiers ?? 1) > 1 ? `${b.tiers}× ${b.width_mm} mm` : `${b.width_mm} mm`}
                               </span>
                               <span className="text-[9px] text-slate-400 capitalize">
                                 {b.branch_type === 'vertical' ? 'vert' : 'horiz'}
@@ -542,6 +542,13 @@ export function NodesFittingsTab({
                             ) : (
                               <Badge variant="outline" className="text-[9px] px-1 py-0 bg-slate-100 text-slate-600 border-slate-200">
                                 Auto-Detected
+                              </Badge>
+                            )}
+
+                            {/* Multi-Tier Multiplier Indicator */}
+                            {(node.tiers ?? 1) > 1 && (
+                              <Badge variant="outline" className="text-[9px] px-1 py-0 bg-indigo-100 text-indigo-800 border-indigo-300 font-bold">
+                                {node.tiers}&times; Tiers ({qtyMultiplier} pcs)
                               </Badge>
                             )}
 

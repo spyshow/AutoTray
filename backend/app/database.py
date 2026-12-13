@@ -42,6 +42,20 @@ def init_and_migrate_db():
                 conn.execute(text("ALTER TABLE branches ADD COLUMN is_manual_length BOOLEAN DEFAULT 0 NOT NULL"))
             if cols_b and "waypoints" not in cols_b:
                 conn.execute(text("ALTER TABLE branches ADD COLUMN waypoints JSON DEFAULT '[]'"))
+            if cols_b and "extra_cable_m" not in cols_b:
+                conn.execute(text("ALTER TABLE branches ADD COLUMN extra_cable_m FLOAT DEFAULT 0.0 NOT NULL"))
+            if cols_b and "raceway_type" not in cols_b:
+                conn.execute(text("ALTER TABLE branches ADD COLUMN raceway_type VARCHAR(32) DEFAULT 'tray' NOT NULL"))
+            if cols_b and "conduit_type" not in cols_b:
+                conn.execute(text("ALTER TABLE branches ADD COLUMN conduit_type VARCHAR(32) DEFAULT 'EMT'"))
+
+            # Check project_parameters columns
+            res_p = conn.execute(text("PRAGMA table_info(project_parameters)")).fetchall()
+            cols_p = {r[1] for r in res_p}
+            if cols_p and "default_conduit_type" not in cols_p:
+                conn.execute(text("ALTER TABLE project_parameters ADD COLUMN default_conduit_type VARCHAR(32) DEFAULT 'EMT' NOT NULL"))
+            if cols_p and "max_tray_width_mm" not in cols_p:
+                conn.execute(text("ALTER TABLE project_parameters ADD COLUMN max_tray_width_mm INTEGER DEFAULT 600 NOT NULL"))
             conn.commit()
         except Exception as ex:
             # If not SQLite or columns already exist, pass safely

@@ -20,7 +20,7 @@ import {
   Crosshair,
   ArrowUpDown,
 } from 'lucide-react';
-import { LevelPlanMetadata } from '@/lib/types';
+import { LevelPlanMetadata, RacewayType, ConduitType } from '@/lib/types';
 
 export type FloorPlanTool = 'select' | 'calibrate' | 'set_origin' | 'add_node' | 'trace_branch';
 
@@ -30,9 +30,14 @@ interface FloorPlanToolbarProps {
   onSelectLevel: (level: string) => void;
   onAddLevel: () => void;
   onOpenManageLevels: () => void;
+  defaultElevationM?: number;
   planMetadata: LevelPlanMetadata | undefined;
   activeTool: FloorPlanTool;
   onSelectTool: (tool: FloorPlanTool) => void;
+  traceRacewayType?: RacewayType;
+  onChangeTraceRacewayType?: (type: RacewayType) => void;
+  traceConduitType?: ConduitType;
+  onChangeTraceConduitType?: (type: ConduitType) => void;
   onUploadClick: () => void;
   onOpenSheetPicker: () => void;
   isPdf: boolean;
@@ -53,9 +58,14 @@ export function FloorPlanToolbar({
   onSelectLevel,
   onAddLevel,
   onOpenManageLevels,
+  defaultElevationM,
   planMetadata,
   activeTool,
   onSelectTool,
+  traceRacewayType = 'tray',
+  onChangeTraceRacewayType,
+  traceConduitType = 'EMT',
+  onChangeTraceConduitType,
   onUploadClick,
   onOpenSheetPicker,
   isPdf,
@@ -96,16 +106,30 @@ export function FloorPlanToolbar({
                 {lvl}
               </option>
             ))}
-            <option value="__manage_levels__">⚙ Rename / Reorder Levels...</option>
+            <option value="__manage_levels__">⚙ Manage Levels &amp; Elevations...</option>
             <option value="__add_new__">+ Add New Level...</option>
           </select>
           <button
             type="button"
             onClick={onOpenManageLevels}
             className="p-1 rounded hover:bg-slate-200/70 text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
-            title="Rename or reorder levels"
+            title="Manage levels, order, and default elevations"
           >
             <ArrowUpDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenManageLevels}
+            className={`px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+              defaultElevationM !== undefined && !Number.isNaN(defaultElevationM)
+                ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100 font-semibold'
+                : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
+            }`}
+            title={`Click to set or modify default tray elevation for ${activeLevel}`}
+          >
+            {defaultElevationM !== undefined && !Number.isNaN(defaultElevationM)
+              ? `Elev: ${defaultElevationM}m`
+              : 'Set Elev'}
           </button>
         </div>
 
@@ -203,14 +227,58 @@ export function FloorPlanToolbar({
           onClick={() => onSelectTool('trace_branch')}
           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
             activeTool === 'trace_branch'
-              ? 'bg-white shadow text-emerald-700 font-semibold'
+              ? traceRacewayType === 'conduit'
+                ? 'bg-white shadow text-teal-700 font-semibold'
+                : 'bg-white shadow text-emerald-700 font-semibold'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
           }`}
-          title="Trace Cable Tray Branch (T)"
+          title={traceRacewayType === 'conduit' ? 'Trace Conduit Run (T)' : 'Trace Cable Tray Branch (T)'}
         >
-          <GitBranch className="w-3.5 h-3.5 text-emerald-600" />
-          <span>Trace Tray (T)</span>
+          <GitBranch className={`w-3.5 h-3.5 ${traceRacewayType === 'conduit' ? 'text-teal-600' : 'text-emerald-600'}`} />
+          <span>{traceRacewayType === 'conduit' ? 'Trace Conduit (T)' : 'Trace Tray (T)'}</span>
         </button>
+
+        {onChangeTraceRacewayType && (
+          <div className="flex items-center gap-1 pl-1 ml-0.5 border-l border-slate-300/80">
+            <button
+              type="button"
+              onClick={() => onChangeTraceRacewayType('tray')}
+              className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                traceRacewayType === 'tray'
+                  ? 'bg-blue-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-200/70'
+              }`}
+              title="Trace Cable Tray runs"
+            >
+              Tray
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeTraceRacewayType('conduit')}
+              className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                traceRacewayType === 'conduit'
+                  ? 'bg-teal-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-200/70'
+              }`}
+              title="Trace Conduit runs"
+            >
+              Conduit
+            </button>
+            {traceRacewayType === 'conduit' && onChangeTraceConduitType && (
+              <select
+                value={traceConduitType}
+                onChange={(e) => onChangeTraceConduitType(e.target.value as ConduitType)}
+                className="text-[11px] font-mono bg-white border border-teal-300 text-teal-900 rounded px-1.5 py-1 outline-none cursor-pointer"
+                title="Conduit material type"
+              >
+                <option value="EMT">EMT</option>
+                <option value="RGS">RGS</option>
+                <option value="PVC">PVC</option>
+                <option value="FMC">FMC</option>
+              </select>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Right section: Scale status badge, Zoom Controls & Drawer Toggle */}

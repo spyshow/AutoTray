@@ -22,8 +22,9 @@ import {
   Cable as CableIcon,
   Plus,
   X,
+  LocateFixed,
 } from 'lucide-react';
-import { NodeCanvasPosition, Branch, Cable } from '@/lib/types';
+import { NodeCanvasPosition, Branch, Cable, RacewayType, ConduitType } from '@/lib/types';
 import { EquipmentDropItem } from '@/lib/plan-math';
 
 interface EditNodeModalProps {
@@ -37,6 +38,9 @@ interface EditNodeModalProps {
   existingNodeIds: Set<string>;
   equipmentDrops?: EquipmentDropItem[];
   onRemoveEquipmentDrop?: (dropNodeId: string) => void;
+  onResetDropBoxPosition?: (parentNodeId: string) => void;
+  onUpdateBranchExtraCable?: (branchId: string, extraCableM: number) => void;
+  onUpdateBranchRaceway?: (branchId: string, racewayType: RacewayType, conduitType: ConduitType) => void;
   onSave: (payload: {
     oldId: string;
     newId: string;
@@ -58,6 +62,9 @@ export function EditNodeModal({
   existingNodeIds,
   equipmentDrops = [],
   onRemoveEquipmentDrop,
+  onResetDropBoxPosition,
+  onUpdateBranchExtraCable,
+  onUpdateBranchRaceway,
   onSave,
   onAddRiser,
   onDeleteNode,
@@ -65,16 +72,25 @@ export function EditNodeModal({
   const [nodeIdInput, setNodeIdInput] = useState<string>('');
   const [elevationInput, setElevationInput] = useState<string>('');
   const [levelInput, setLevelInput] = useState<string>('');
+  const [dropExtraCableInput, setDropExtraCableInput] = useState<string>('0');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const directDropBranch = position?.parent_node_id
+    ? connectedBranches.find((b) => b.branch_type === 'vertical')
+    : undefined;
 
   useEffect(() => {
     if (isOpen && nodeId) {
       setNodeIdInput(nodeId);
       setElevationInput(position?.elevation_m !== undefined ? String(position.elevation_m) : '');
       setLevelInput(position?.level || allLevels[0] || 'Level 1');
+      const vBranch = position?.parent_node_id
+        ? connectedBranches.find((b) => b.branch_type === 'vertical')
+        : undefined;
+      setDropExtraCableInput(String(vBranch?.extra_cable_m ?? 0));
       setErrorMsg(null);
     }
-  }, [isOpen, nodeId, position, allLevels]);
+  }, [isOpen, nodeId, position, allLevels, connectedBranches]);
 
   if (!nodeId || !position) return null;
 
@@ -93,6 +109,14 @@ export function EditNodeModal({
     if (elev !== undefined && isNaN(elev)) {
       setErrorMsg('Elevation must be a valid number.');
       return;
+    }
+
+    if (directDropBranch && onUpdateBranchExtraCable) {
+      const parsedExtra = parseFloat(dropExtraCableInput);
+      onUpdateBranchExtraCable(
+        directDropBranch.branch_id,
+        !isNaN(parsedExtra) && parsedExtra >= 0 ? parsedExtra : 0
+      );
     }
 
     onSave({
@@ -174,6 +198,68 @@ export function EditNodeModal({
             </div>
           </div>
 
+          {directDropBranch && onUpdateBranchExtraCable && (
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Extra Cable to Equipment (m)
+                </label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={dropExtraCableInput}
+                  onChange={(e) => setDropExtraCableInput(e.target.value)}
+                  placeholder="0"
+                  className="text-xs font-mono"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Added to cable length only (not raceway {directDropBranch.length_m}m).
+                </p>
+              </div>
+              {onUpdateBranchRaceway && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-700">Raceway:</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateBranchRaceway(
+                        directDropBranch.branch_id,
+                        directDropBranch.raceway_type === 'conduit' ? 'tray' : 'conduit',
+                        directDropBranch.conduit_type || 'EMT'
+                      )
+                    }
+                    className={`px-2 py-0.5 rounded text-xs font-semibold border cursor-pointer ${
+                      directDropBranch.raceway_type === 'conduit'
+                        ? 'bg-teal-100 text-teal-800 border-teal-300'
+                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {directDropBranch.raceway_type === 'conduit' ? 'Conduit' : 'Cable Tray'}
+                  </button>
+                  {directDropBranch.raceway_type === 'conduit' && (
+                    <select
+                      value={directDropBranch.conduit_type || 'EMT'}
+                      onChange={(e) =>
+                        onUpdateBranchRaceway(
+                          directDropBranch.branch_id,
+                          'conduit',
+                          e.target.value as ConduitType
+                        )
+                      }
+                      className="text-xs font-mono bg-white border border-teal-300 text-teal-900 rounded px-1.5 py-0.5 cursor-pointer"
+                    >
+                      <option value="EMT">EMT</option>
+                      <option value="RGS">RGS</option>
+                      <option value="PVC">PVC</option>
+                      <option value="FMC">FMC</option>
+                    </select>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Connected Trays and Cables Summary */}
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-2">
             <div className="font-semibold text-slate-700 flex items-center justify-between">
@@ -206,17 +292,33 @@ export function EditNodeModal({
                 <span className="font-semibold text-pink-700 text-[11px]">
                   Equipment Drops ({equipmentDrops.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onAddRiser(nodeId);
-                  }}
-                  className="text-[11px] font-medium text-pink-600 hover:text-pink-800 flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  Add Drop(s)
-                </button>
+                <div className="flex items-center gap-2.5">
+                  {equipmentDrops.length > 0 && onResetDropBoxPosition && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetDropBoxPosition(nodeId);
+                        onClose();
+                      }}
+                      className="text-[11px] font-medium text-slate-600 hover:text-pink-700 flex items-center gap-1 cursor-pointer"
+                      title="Snap this drop tag box back beside the parent node inside the drawing"
+                    >
+                      <LocateFixed className="w-3 h-3" />
+                      Reset Position
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onAddRiser(nodeId);
+                    }}
+                    className="text-[11px] font-medium text-pink-600 hover:text-pink-800 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add Drop(s)
+                  </button>
+                </div>
               </div>
               {equipmentDrops.length === 0 ? (
                 <div className="text-[11px] text-slate-400 italic">
@@ -225,13 +327,86 @@ export function EditNodeModal({
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {equipmentDrops.map((drop) => (
-                    <span
+                    <div
                       key={drop.nodeId}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-pink-50 border border-pink-300 text-pink-900 font-mono text-[11px] font-medium"
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-pink-50 border border-pink-300 text-pink-900 font-mono text-[11px] font-medium"
                     >
                       <span>{drop.nodeId}</span>
                       {drop.lengthM !== undefined && (
                         <span className="text-[10px] text-pink-600">({drop.lengthM}m)</span>
+                      )}
+                      {drop.branchId && onUpdateBranchRaceway && (
+                        <div className="inline-flex items-center gap-1 ml-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateBranchRaceway(
+                                drop.branchId!,
+                                drop.racewayType === 'conduit' ? 'tray' : 'conduit',
+                                drop.conduitType || 'EMT'
+                              )
+                            }
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                              drop.racewayType === 'conduit'
+                                ? 'bg-teal-100 text-teal-800 border-teal-300'
+                                : 'bg-white text-slate-700 border-slate-300'
+                            }`}
+                            title="Toggle Tray / Conduit"
+                          >
+                            {drop.racewayType === 'conduit' ? 'Conduit' : 'Tray'}
+                          </button>
+                          {drop.racewayType === 'conduit' && (
+                            <select
+                              value={drop.conduitType || 'EMT'}
+                              onChange={(e) =>
+                                onUpdateBranchRaceway(
+                                  drop.branchId!,
+                                  'conduit',
+                                  e.target.value as ConduitType
+                                )
+                              }
+                              className="text-[10px] font-mono bg-white border border-teal-300 text-teal-900 rounded px-1 py-0.5 cursor-pointer"
+                            >
+                              <option value="EMT">EMT</option>
+                              <option value="RGS">RGS</option>
+                              <option value="PVC">PVC</option>
+                              <option value="FMC">FMC</option>
+                            </select>
+                          )}
+                        </div>
+                      )}
+                      {drop.branchId && onUpdateBranchExtraCable && (
+                        <label
+                          className="inline-flex items-center gap-1 text-[10px] text-slate-600 ml-1"
+                          title="Extra cable to equipment (m) — added to cable length only"
+                        >
+                          <span>+cable:</span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            defaultValue={drop.extraCableM ?? 0}
+                            onBlur={(e) => {
+                              const val = parseFloat(e.target.value);
+                              onUpdateBranchExtraCable(
+                                drop.branchId!,
+                                !isNaN(val) && val >= 0 ? val : 0
+                              );
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const val = parseFloat((e.target as HTMLInputElement).value);
+                                onUpdateBranchExtraCable(
+                                  drop.branchId!,
+                                  !isNaN(val) && val >= 0 ? val : 0
+                                );
+                              }
+                            }}
+                            className="w-12 px-1 py-0.5 text-[10px] font-mono bg-white border border-pink-300 rounded text-right text-slate-800 focus:outline-none focus:border-pink-500"
+                          />
+                          <span>m</span>
+                        </label>
                       )}
                       {onRemoveEquipmentDrop && (
                         <button
@@ -243,7 +418,7 @@ export function EditNodeModal({
                           <X className="w-3 h-3" />
                         </button>
                       )}
-                    </span>
+                    </div>
                   ))}
                 </div>
               )}

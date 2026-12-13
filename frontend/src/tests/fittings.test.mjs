@@ -61,6 +61,7 @@ export function calculateNetworkNodeFittings(branches, branchResults, userConfig
     const result = sizingMap.get(b.branch_id);
     const width = result?.recommended_commercial_width_mm || 100;
     const height = b.tray_height_mm || defaultTrayHeightMm || 60;
+    const tiers = Math.max(1, Number(result?.tray_tiers ?? 1) || 1);
 
     const branchInfo = {
       branch_id: b.branch_id,
@@ -71,6 +72,7 @@ export function calculateNetworkNodeFittings(branches, branchResults, userConfig
       width_mm: width,
       height_mm: height,
       length_m: b.length_m || 0,
+      tiers,
     };
 
     if (from) {
@@ -105,6 +107,7 @@ export function calculateNetworkNodeFittings(branches, branchResults, userConfig
 
     const maxWidth = connected.reduce((max, b) => Math.max(max, b.width_mm), 100);
     const maxHeight = connected.reduce((max, b) => Math.max(max, b.height_mm), defaultTrayHeightMm);
+    const maxTiers = connected.reduce((max, b) => Math.max(max, b.tiers ?? 1), 1);
 
     const reducers = {};
 
@@ -118,12 +121,13 @@ export function calculateNetworkNodeFittings(branches, branchResults, userConfig
           height_mm: maxHeight,
           reducer_type: savedReducer?.reducer_type || 'concentric',
           enabled: savedReducer !== undefined ? savedReducer.enabled : true,
+          quantity: b.tiers ?? 1,
         };
       }
     });
 
     const is45 = is45DegFitting(selectedType);
-    const defaultQty = is45 ? 2 : 1;
+    const defaultQty = (is45 ? 2 : 1) * maxTiers;
     const qtyMultiplier = userCfg?.quantity_multiplier !== undefined ? userCfg.quantity_multiplier : defaultQty;
 
     calculatedNodes.push({
@@ -135,6 +139,7 @@ export function calculateNetworkNodeFittings(branches, branchResults, userConfig
       user_override: userOverride,
       width_mm: maxWidth,
       height_mm: maxHeight,
+      tiers: maxTiers,
       reducers,
       include_cover: userCfg?.include_cover,
       quantity_multiplier: qtyMultiplier,
@@ -191,7 +196,7 @@ export function generateFittingsAndReducersBom(nodes) {
         }
 
         const rg = reducerGroups.get(rKey).item;
-        rg.quantity += 1;
+        rg.quantity += Math.max(1, r.quantity ?? 1);
         rg.locations.push({ node_id: node.node_id, branch_id: r.branch_id });
       }
     });
@@ -401,5 +406,31 @@ test('Vertical Upward Skewed Tee: Correct metadata name, selection, and BOM gene
   const reducerBom = reducers.find(r => r.from_width_mm === 400 && r.to_width_mm === 200);
   assert.ok(reducerBom, 'Reducer must appear in reducers BOM');
   assert.equal(reducerBom.quantity, 1);
+});
+
+test('Multi-Tier Fitting & Reducer Scaling: multiplies fitting quantity by max connected tiers', () => {
+  const branches = [
+    { branch_id: 'BR_MAIN', node_from: 'N1', node_to: 'N2', level: 'Level 1', branch_type: 'horizontal', length_m: 10, tray_height_mm: 60 },
+    { branch_id: 'BR_SUB', node_from: 'N2', node_to: 'N3', level: 'Level 1', branch_type: 'horizontal', length_m: 8, tray_height_mm: 60 },
+  ];
+  const branchResults = [
+    { branch_id: 'BR_MAIN', recommended_commercial_width_mm: 450, tray_tiers: 2, tray_height_mm: 60 },
+    { branch_id: 'BR_SUB', recommended_commercial_width_mm: 200, tray_tiers: 1, tray_height_mm: 60 },
+  ];
+
+  const nodes = calculateNetworkNodeFittings(branches, branchResults, null, 60);
+  const n2 = nodes.find(n => n.node_id === 'N2');
+  assert.ok(n2);
+  assert.equal(n2.tiers, 2);
+  assert.equal(n2.quantity_multiplier, 2);
+  assert.equal(n2.reducers['BR_SUB'].quantity, 1);
+
+  const { fittings, reducers } = generateFittingsAndReducersBom(nodes);
+  const elbow = fittings.find(f => f.fitting_type === 'horizontal_elbow_90' && f.width_mm === 450);
+  assert.ok(elbow);
+  assert.equal(elbow.quantity, 2);
+  const red = reducers.find(r => r.from_width_mm === 450 && r.to_width_mm === 200);
+  assert.ok(red);
+  assert.equal(red.quantity, 1);
 });
 

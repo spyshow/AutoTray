@@ -819,7 +819,10 @@ export interface EquipmentDropItem {
   nodeId: string;
   branchId?: string;
   lengthM?: number;
+  extraCableM?: number;
   elevationM?: number;
+  racewayType?: 'tray' | 'conduit';
+  conduitType?: 'EMT' | 'RGS' | 'PVC' | 'FMC';
 }
 
 export interface EquipmentDropGroup {
@@ -832,6 +835,70 @@ export interface EquipmentDropGroup {
   boxHeight: number;
   headerHeight: number;
   rowHeight: number;
+}
+
+/**
+ * Computes a default intrinsic position for a rectangular equipment drop box beside its parent node,
+ * preferring right -> left -> down -> up in screen coordinates (accounting for floor plan rotation)
+ * and clamping within the drawing canvas bounds when `drawingSize` is provided.
+ */
+export function computeDefaultDropBoxPosition(
+  parentPos: Point,
+  boxWidth: number,
+  boxHeight: number,
+  drawingSize?: { width: number; height: number },
+  rotation: number = 0
+): Point {
+  const offsetX = Math.max(75, Math.round(boxWidth / 2 + 15));
+  const offsetY = Math.max(55, Math.round(boxHeight / 2 + 15));
+
+  const screenOffsets: Point[] = [
+    { x: offsetX, y: 0 },
+    { x: -offsetX, y: 0 },
+    { x: 0, y: offsetY },
+    { x: 0, y: -offsetY },
+  ];
+
+  const candidates = screenOffsets.map((off) => {
+    const intrinsicOff = screenToIntrinsic(off, { x: 0, y: 0 }, 1, rotation);
+    return {
+      x: parentPos.x + intrinsicOff.x,
+      y: parentPos.y + intrinsicOff.y,
+    };
+  });
+
+  if (!drawingSize || drawingSize.width <= 0 || drawingSize.height <= 0) {
+    return {
+      x: Math.round(candidates[0].x) || 0,
+      y: Math.round(candidates[0].y) || 0,
+    };
+  }
+
+  const normRot = ((rotation % 360) + 360) % 360;
+  const isSideways = normRot === 90 || normRot === 270;
+  const halfW = isSideways ? boxHeight / 2 : boxWidth / 2;
+  const halfH = isSideways ? boxWidth / 2 : boxHeight / 2;
+  const pad = 8;
+
+  const minX = Math.min(drawingSize.width / 2, halfW + pad);
+  const maxX = Math.max(drawingSize.width / 2, drawingSize.width - halfW - pad);
+  const minY = Math.min(drawingSize.height / 2, halfH + pad);
+  const maxY = Math.max(drawingSize.height / 2, drawingSize.height - halfH - pad);
+
+  const fitting = candidates.find(
+    (c) => c.x >= minX && c.x <= maxX && c.y >= minY && c.y <= maxY
+  );
+  if (fitting) {
+    return {
+      x: Math.round(fitting.x) || 0,
+      y: Math.round(fitting.y) || 0,
+    };
+  }
+
+  return {
+    x: Math.round(Math.min(Math.max(candidates[0].x, minX), maxX)) || 0,
+    y: Math.round(Math.min(Math.max(candidates[0].y, minY), maxY)) || 0,
+  };
 }
 
 /**
@@ -851,8 +918,12 @@ export function groupLevelEquipmentDrops(
     level: string;
     branch_type: string;
     length_m: number;
+    extra_cable_m?: number;
+    raceway_type?: 'tray' | 'conduit';
+    conduit_type?: 'EMT' | 'RGS' | 'PVC' | 'FMC';
   }>,
-  activeLevel: string
+  activeLevel: string,
+  options?: { drawingSize?: { width: number; height: number }; rotation?: number }
 ): {
   groups: EquipmentDropGroup[];
   groupedDropNodeIds: Set<string>;
@@ -885,7 +956,10 @@ export function groupLevelEquipmentDrops(
       nodeId: item.nodeId,
       branchId: item.branchId ?? existing?.branchId,
       lengthM: item.lengthM ?? existing?.lengthM,
+      extraCableM: item.extraCableM ?? existing?.extraCableM,
       elevationM: item.elevationM ?? existing?.elevationM,
+      racewayType: item.racewayType ?? existing?.racewayType,
+      conduitType: item.conduitType ?? existing?.conduitType,
     });
     groupedDropNodeIds.add(item.nodeId);
     if (item.branchId) {
@@ -924,14 +998,20 @@ export function groupLevelEquipmentDrops(
         nodeId: b.node_to,
         branchId: b.branch_id,
         lengthM: b.length_m,
+        extraCableM: b.extra_cable_m,
         elevationM: posTo.elevation_m,
+        racewayType: b.raceway_type,
+        conduitType: b.conduit_type,
       });
     } else if (posFrom.parent_node_id === b.node_to) {
       addDropToParent(b.node_to, {
         nodeId: b.node_from,
         branchId: b.branch_id,
         lengthM: b.length_m,
+        extraCableM: b.extra_cable_m,
         elevationM: posFrom.elevation_m,
+        racewayType: b.raceway_type,
+        conduitType: b.conduit_type,
       });
     }
   });
@@ -949,19 +1029,31 @@ export function groupLevelEquipmentDrops(
     const drops = Array.from(dropsMap.values());
     const branchIds = drops.map((d) => d.branchId).filter((id): id is string => Boolean(id));
 
-    // Anchor rectangle at the first drop's position, or offset from parent if coincident
-    const firstDropPos = nodePositions[drops[0].nodeId];
-    let boxPos: Point = firstDropPos
-      ? { x: firstDropPos.x, y: firstDropPos.y }
-      : { x: parentPos.x + 75, y: parentPos.y };
-
-    if (calculateDistance(parentPos, boxPos) < 15) {
-      boxPos = { x: parentPos.x + 75, y: parentPos.y };
-    }
-
     const maxChars = Math.max(12, ...drops.map((d) => d.nodeId.length));
     const boxWidth = Math.max(120, Math.round(maxChars * 6.6 + 52));
     const boxHeight = headerHeight + drops.length * rowHeight + paddingY;
+
+    // Anchor rectangle at the first drop's position, or place beside parent within bounds if missing/coincident
+    const firstDropPos = nodePositions[drops[0].nodeId];
+    let boxPos: Point = firstDropPos
+      ? { x: firstDropPos.x, y: firstDropPos.y }
+      : computeDefaultDropBoxPosition(
+          parentPos,
+          boxWidth,
+          boxHeight,
+          options?.drawingSize,
+          options?.rotation ?? 0
+        );
+
+    if (calculateDistance(parentPos, boxPos) < 15) {
+      boxPos = computeDefaultDropBoxPosition(
+        parentPos,
+        boxWidth,
+        boxHeight,
+        options?.drawingSize,
+        options?.rotation ?? 0
+      );
+    }
 
     groups.push({
       parentNodeId,
@@ -984,16 +1076,21 @@ export function groupLevelEquipmentDrops(
 }
 
 /**
- * Returns the last entered elevation (in meters) for nodes placed on `activeLevel`.
- * Prefers primary tray nodes (without `parent_node_id`) in insertion order, falling back
- * to any node on `activeLevel` with a valid numeric `elevation_m`.
+ * Returns the default elevation (in meters) for nodes placed on `activeLevel`.
+ * Uses explicit `levelDefaultElevationM` when provided; otherwise falls back to
+ * the last entered elevation for nodes placed on `activeLevel`, preferring
+ * primary tray nodes (without `parent_node_id`) in insertion order.
  */
 export function getLastLevelElevation(
   nodePositions:
     | Record<string, { level: string; elevation_m?: number; parent_node_id?: string }>
     | undefined,
-  activeLevel: string
+  activeLevel: string,
+  levelDefaultElevationM?: number
 ): number | undefined {
+  if (typeof levelDefaultElevationM === 'number' && !Number.isNaN(levelDefaultElevationM)) {
+    return levelDefaultElevationM;
+  }
   if (!nodePositions) return undefined;
   let lastPrimaryElevation: number | undefined;
   let lastAnyElevation: number | undefined;
@@ -1101,6 +1198,7 @@ export function getOrderedLevels(
 export interface ManagedLevelItem {
   oldName: string;
   newName: string;
+  defaultElevationM?: number;
 }
 
 /**
@@ -1118,6 +1216,7 @@ export function applyLevelOrderAndRenames<
     imageWidth: number;
     imageHeight: number;
     order?: number;
+    defaultElevationM?: number;
   },
   TNodePos extends { level: string }
 >(params: {
@@ -1170,13 +1269,25 @@ export function applyLevelOrderAndRenames<
     const cleanNew = item.newName.trim();
     if (!cleanNew) return;
 
+    const hasElevProp = 'defaultElevationM' in item;
+    const hasValidElev =
+      typeof item.defaultElevationM === 'number' && !Number.isNaN(item.defaultElevationM);
+
     const existingPlan = (cleanOld ? floorPlans[cleanOld] : undefined) || floorPlans[cleanNew];
     if (existingPlan) {
-      updatedFloorPlans[cleanNew] = {
+      const nextPlan: TPlan = {
         ...existingPlan,
         level: cleanNew,
         order: index,
       };
+      if (hasElevProp) {
+        if (hasValidElev) {
+          nextPlan.defaultElevationM = item.defaultElevationM;
+        } else {
+          delete nextPlan.defaultElevationM;
+        }
+      }
+      updatedFloorPlans[cleanNew] = nextPlan;
     } else {
       updatedFloorPlans[cleanNew] = {
         level: cleanNew,
@@ -1187,6 +1298,7 @@ export function applyLevelOrderAndRenames<
         imageWidth: 2000,
         imageHeight: 1500,
         order: index,
+        ...(hasValidElev ? { defaultElevationM: item.defaultElevationM } : {}),
       } as TPlan;
     }
   });
@@ -1202,6 +1314,146 @@ export function applyLevelOrderAndRenames<
     nodePositions: updatedNodePositions,
     activeLevel: nextActiveLevel,
     renamedPairs,
+  };
+}
+
+function incrementNodeIdentifier(str: string): string {
+  if (!str) return '1';
+  const match = str.match(/^(.*?)(\d+)(\D*)$/);
+  if (!match) {
+    return `${str}_1`;
+  }
+  const prefix = match[1];
+  const numStr = match[2];
+  const suffix = match[3];
+  const nextNum = parseInt(numStr, 10) + 1;
+  const padded = String(nextNum).padStart(numStr.length, '0');
+  return `${prefix}${padded}${suffix}`;
+}
+
+/**
+ * Returns the last node identifier added, prioritizing:
+ * 1) `explicitLastAddedNodeId` (if non-empty and present in `nodePositions` or `nodePositions` is undefined),
+ * 2) the last primary tray node (`!parent_node_id`) on `activeLevel`,
+ * 3) the last primary tray node on any level,
+ * 4) the last node of any kind on `activeLevel`,
+ * 5) the last node of any kind across any level.
+ */
+export function getLastAddedNodeId(
+  nodePositions:
+    | Record<string, { level: string; parent_node_id?: string }>
+    | undefined,
+  activeLevel: string,
+  explicitLastAddedNodeId?: string
+): string | undefined {
+  const trimmedExplicit = explicitLastAddedNodeId?.trim();
+  if (trimmedExplicit) {
+    if (!nodePositions) {
+      return trimmedExplicit;
+    }
+    const matchedKey = Object.keys(nodePositions).find(
+      (k) => k.trim().toLowerCase() === trimmedExplicit.toLowerCase()
+    );
+    if (matchedKey) {
+      return matchedKey.trim();
+    }
+  }
+
+  if (!nodePositions) return undefined;
+
+  let lastPrimaryOnLevel: string | undefined;
+  let lastPrimaryAny: string | undefined;
+  let lastAnyOnLevel: string | undefined;
+  let lastAny: string | undefined;
+
+  for (const [nodeId, pos] of Object.entries(nodePositions)) {
+    const cleanId = nodeId.trim();
+    if (!cleanId) continue;
+    lastAny = cleanId;
+    if (pos.level === activeLevel) {
+      lastAnyOnLevel = cleanId;
+    }
+    if (!pos.parent_node_id) {
+      lastPrimaryAny = cleanId;
+      if (pos.level === activeLevel) {
+        lastPrimaryOnLevel = cleanId;
+      }
+    }
+  }
+
+  return lastPrimaryOnLevel ?? lastPrimaryAny ?? lastAnyOnLevel ?? lastAny;
+}
+
+/**
+ * Computes the next default node identifier by incrementing the last added node name by 1
+ * (preserving zero-padding or appending `_1`), skipping over any existing placed node IDs.
+ */
+export function getNextDefaultNodeId(
+  nodePositions:
+    | Record<string, { level: string; parent_node_id?: string }>
+    | undefined,
+  activeLevel: string,
+  explicitLastAddedNodeId?: string
+): string {
+  const baseId = getLastAddedNodeId(nodePositions, activeLevel, explicitLastAddedNodeId);
+  if (!baseId) return 'N01';
+
+  const existingLower = new Set(
+    Object.keys(nodePositions || {}).map((id) => id.trim().toLowerCase())
+  );
+
+  let candidate = incrementNodeIdentifier(baseId);
+  while (existingLower.has(candidate.toLowerCase())) {
+    candidate = incrementNodeIdentifier(candidate);
+  }
+  return candidate;
+}
+
+/**
+ * Resolves a node label's intrinsic offset from the node center so it renders
+ * cleanly above or below the node marker on screen (never covering the node dot),
+ * accounting for floor plan rotation.
+ */
+export function resolveNodeLabelOffset(
+  labelOffset: Point | undefined,
+  rotation: number = 0,
+  labelWidth: number = 44,
+  defaultDistance: number = 16
+): Point {
+  if (!labelOffset) {
+    const intrinsicPt = screenToIntrinsic(
+      { x: 0, y: -defaultDistance },
+      { x: 0, y: 0 },
+      1,
+      rotation
+    );
+    return {
+      x: Math.round(intrinsicPt.x) || 0,
+      y: Math.round(intrinsicPt.y) || 0,
+    };
+  }
+
+  const screenPt = intrinsicToScreen(labelOffset, { x: 0, y: 0 }, 1, rotation);
+  const halfW = labelWidth / 2 + 6;
+  const minClearY = defaultDistance - 1;
+
+  if (Math.abs(screenPt.x) < halfW && Math.abs(screenPt.y) < minClearY) {
+    const safeScreenY = screenPt.y > 0.5 ? defaultDistance : -defaultDistance;
+    const safeIntrinsic = screenToIntrinsic(
+      { x: screenPt.x, y: safeScreenY },
+      { x: 0, y: 0 },
+      1,
+      rotation
+    );
+    return {
+      x: Math.round(safeIntrinsic.x) || 0,
+      y: Math.round(safeIntrinsic.y) || 0,
+    };
+  }
+
+  return {
+    x: Math.round(labelOffset.x) || 0,
+    y: Math.round(labelOffset.y) || 0,
   };
 }
 

@@ -12,8 +12,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Layers, ArrowDown, ArrowUp, Plus, X, Check, Search, Crosshair } from 'lucide-react';
-import { NodeCanvasPosition, LevelPlanMetadata } from '@/lib/types';
-import { mapPointBetweenLevels } from '@/lib/plan-math';
+import { NodeCanvasPosition, LevelPlanMetadata, RacewayType, ConduitType } from '@/lib/types';
+import { mapPointBetweenLevels, computeDefaultDropBoxPosition } from '@/lib/plan-math';
 
 interface RiserModalProps {
   isOpen: boolean;
@@ -27,6 +27,9 @@ interface RiserModalProps {
   nodePositions?: Record<string, NodeCanvasPosition>;
   floorPlans?: Record<string, LevelPlanMetadata>;
   existingDropNodes?: string[];
+  defaultConduitType?: ConduitType;
+  drawingSize?: { width: number; height: number };
+  rotation?: number;
   onConfirm: (payload: {
     branchId: string;
     sourceNode: string;
@@ -34,6 +37,9 @@ interface RiserModalProps {
     targetNodes?: string[];
     targetLevel: string;
     heightM: number;
+    extraCableM?: number;
+    racewayType?: RacewayType;
+    conduitType?: ConduitType;
     targetPosition: NodeCanvasPosition;
   }) => void;
 }
@@ -50,6 +56,9 @@ export function RiserModal({
   nodePositions = {},
   floorPlans = {},
   existingDropNodes = [],
+  defaultConduitType = 'EMT',
+  drawingSize,
+  rotation = 0,
   onConfirm,
 }: RiserModalProps) {
   const [targetLevel, setTargetLevel] = useState<string>(activeLevel);
@@ -58,8 +67,11 @@ export function RiserModal({
   const [targetNodeId, setTargetNodeId] = useState<string>('');
   const [selectedDropNodes, setSelectedDropNodes] = useState<string[]>([]);
   const [heightInput, setHeightInput] = useState<string>('3.5');
+  const [extraCableInput, setExtraCableInput] = useState<string>('0');
   const [branchIdInput, setBranchIdInput] = useState<string>('');
   const [dropDirection, setDropDirection] = useState<'down' | 'up'>('down');
+  const [racewayType, setRacewayType] = useState<RacewayType>('tray');
+  const [conduitType, setConduitType] = useState<ConduitType>(defaultConduitType);
 
   const otherLevels = useMemo(() => allLevels.filter((lvl) => lvl !== activeLevel), [allLevels, activeLevel]);
   const isSameLevel = !isCustomLevel && targetLevel === activeLevel;
@@ -77,10 +89,13 @@ export function RiserModal({
       setTargetNodeId('');
       setSelectedDropNodes([]);
       setHeightInput('3.5');
+      setExtraCableInput('0');
       setBranchIdInput(defaultBranchId);
       setDropDirection('down');
+      setRacewayType('tray');
+      setConduitType(defaultConduitType);
     }
-  }, [isOpen, sourceNodeId, activeLevel, defaultBranchId]);
+  }, [isOpen, sourceNodeId, activeLevel, defaultBranchId, defaultConduitType]);
 
   const handleLevelSelect = (val: string) => {
     if (val === '__custom__') {
@@ -224,10 +239,20 @@ export function RiserModal({
           parent_node_id: sourceNodeId,
         };
       } else {
-        // Offset beside tray node (+75px X) so the rectangular drop callout box is clearly legible and draggable
+        // Place drop callout box beside tray node within canvas bounds & rotation
+        const estMaxChars = Math.max(12, ...finalTargetNodes.map((id) => id.length));
+        const estBoxW = Math.max(120, Math.round(estMaxChars * 6.6 + 52));
+        const estBoxH = 20 + finalTargetNodes.length * 20 + 6;
+        const defaultPos = computeDefaultDropBoxPosition(
+          sourcePosition,
+          estBoxW,
+          estBoxH,
+          drawingSize,
+          rotation ?? 0
+        );
         targetPos = {
-          x: sourcePosition.x + 75,
-          y: sourcePosition.y,
+          x: defaultPos.x,
+          y: defaultPos.y,
           level: activeLevel,
           elevation_m: targetElevation,
           parent_node_id: sourceNodeId,
@@ -247,6 +272,9 @@ export function RiserModal({
       };
     }
 
+    const parsedExtra = parseFloat(extraCableInput);
+    const extraCableM = !isNaN(parsedExtra) && parsedExtra >= 0 ? parsedExtra : 0;
+
     onConfirm({
       branchId: branchIdInput.trim() || defaultBranchId,
       sourceNode: sourceNodeId,
@@ -254,6 +282,9 @@ export function RiserModal({
       targetNodes: finalTargetNodes,
       targetLevel: finalTargetLevel,
       heightM: height,
+      extraCableM,
+      racewayType,
+      conduitType,
       targetPosition: targetPos,
     });
 
@@ -606,6 +637,76 @@ export function RiserModal({
               />
             </div>
           </div>
+
+          {/* Raceway Type: Cable Tray vs Conduit */}
+          <div className="grid grid-cols-2 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Raceway System
+              </label>
+              <div className="flex rounded-md border border-slate-200 overflow-hidden bg-slate-50 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setRacewayType('tray')}
+                  className={`flex-1 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                    racewayType === 'tray'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Cable Tray
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRacewayType('conduit')}
+                  className={`flex-1 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                    racewayType === 'conduit'
+                      ? 'bg-teal-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Conduit
+                </button>
+              </div>
+            </div>
+            {racewayType === 'conduit' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Conduit Type
+                </label>
+                <select
+                  value={conduitType}
+                  onChange={(e) => setConduitType(e.target.value as ConduitType)}
+                  className="w-full h-8 px-2 rounded-md border border-teal-300 bg-white text-xs font-mono text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                >
+                  <option value="EMT">EMT</option>
+                  <option value="RGS">RGS</option>
+                  <option value="PVC">PVC</option>
+                  <option value="FMC">FMC</option>
+                </select>
+              </div>
+            )}
+          </div>
+
+          {isSameLevel && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Extra Cable to Equipment (m)
+              </label>
+              <Input
+                type="number"
+                step="0.1"
+                min="0"
+                value={extraCableInput}
+                onChange={(e) => setExtraCableInput(e.target.value)}
+                placeholder="0"
+                className="text-xs font-mono"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Added to cable length only (not cable tray length) for termination/slack to the equipment.
+              </p>
+            </div>
+          )}
 
           {/* Info Badge */}
           <div

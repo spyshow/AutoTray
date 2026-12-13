@@ -29,7 +29,7 @@ interface BomTabProps {
 }
 
 export function BomTab({ bom, parameters, onExportExcel, isExporting }: BomTabProps) {
-  if (!bom || (bom.trays.length === 0 && bom.cables_summary.length === 0)) {
+  if (!bom || (bom.trays.length === 0 && (!bom.conduits || bom.conduits.length === 0) && bom.cables_summary.length === 0)) {
     return (
       <div className="bg-white rounded-xl border border-slate-200 p-8 text-center my-6">
         <Package className="w-12 h-12 text-slate-300 mx-auto mb-3" />
@@ -79,6 +79,11 @@ export function BomTab({ bom, parameters, onExportExcel, isExporting }: BomTabPr
               <div className="text-2xl font-black text-slate-900 mt-1">
                 {bom.total_tray_length_m} <span className="text-sm font-semibold text-slate-500">m</span>
               </div>
+              {(bom.total_conduit_length_m ?? 0) > 0 && (
+                <p className="text-[10px] font-semibold text-teal-700 mt-0.5">
+                  + {bom.total_conduit_length_m} m conduit ({bom.total_conduit_sticks_3m ?? 0} sticks)
+                </p>
+              )}
             </div>
             <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
               <Ruler className="w-5 h-5" />
@@ -253,6 +258,65 @@ export function BomTab({ bom, parameters, onExportExcel, isExporting }: BomTabPr
           </table>
         </div>
       </div>
+
+      {/* SECTION 1B: Conduit Raceway Schedule (NEC Chapter 9) */}
+      {bom.conduits && bom.conduits.length > 0 && (
+        <div className="bg-white rounded-xl border border-teal-200 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 bg-teal-50/70 border-b border-teal-200 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-teal-700" />
+              <h3 className="text-xs font-bold text-teal-950 uppercase tracking-wide">
+                1B. Conduit Raceway Schedule (NEC Chapter 9)
+              </h3>
+            </div>
+            <span className="text-[11px] text-teal-700 font-medium">
+              Standard 3.0m (10ft) per conduit stick
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
+                <tr>
+                  <th className="p-3">Conduit Type</th>
+                  <th className="p-3">NEC Trade Size</th>
+                  <th className="p-3 text-right">Total Net Length</th>
+                  <th className="p-3 text-right">Standard 3m Conduits</th>
+                  <th className="p-3 text-center">Branch Runs</th>
+                  <th className="p-3">Notes (Length &amp; Trade Size)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {bom.conduits.map((citem, idx) => (
+                  <tr key={idx} className={idx % 2 === 1 ? 'bg-slate-50/70 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50/70'}>
+                    <td className="p-3 font-bold text-teal-900">
+                      <Badge variant="outline" className="bg-teal-50 text-teal-800 border-teal-300 font-semibold">
+                        {citem.conduit_type}
+                      </Badge>
+                    </td>
+                    <td className="p-3 font-mono font-bold text-slate-900">{citem.trade_size}</td>
+                    <td className="p-3 text-right font-medium text-slate-800">{citem.total_length_m} m</td>
+                    <td className="p-3 text-right font-bold text-teal-700">{citem.sticks_3m} pcs</td>
+                    <td className="p-3 text-center text-slate-500">{citem.branch_count}</td>
+                    <td className="p-3 text-slate-600">{citem.notes}</td>
+                  </tr>
+                ))}
+                <tr className="bg-teal-50/50 font-bold border-t-2 border-teal-200">
+                  <td colSpan={2} className="p-3 text-slate-900">Total Conduits</td>
+                  <td className="p-3 text-right text-slate-900">{bom.total_conduit_length_m ?? 0} m</td>
+                  <td className="p-3 text-right text-teal-800">{bom.total_conduit_sticks_3m ?? 0} pcs</td>
+                  <td className="p-3 text-center text-slate-600">
+                    {bom.conduits.reduce((s, c) => s + c.branch_count, 0)}
+                  </td>
+                  <td className="p-3 text-[11px] font-normal text-slate-500">
+                    Each conduit stick = 3.0m
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* SECTION 2: Cable Tray Fittings & In-Line Reducers Schedule */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">

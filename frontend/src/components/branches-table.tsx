@@ -12,7 +12,7 @@ import {
   SortingState,
   PaginationState,
 } from '@tanstack/react-table';
-import { Branch, Cable, SupportMountingType } from '@/lib/types';
+import { Branch, Cable, SupportMountingType, ConduitType } from '@/lib/types';
 import { incrementIdentifier, getNextBranchId, cn } from '@/lib/utils';
 import { getStoredPageSize, setStoredPageSize } from '@/lib/page-size-storage';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -542,6 +542,59 @@ export function BranchesTable({
         },
       },
       {
+        accessorKey: 'raceway_type',
+        header: 'Raceway',
+        cell: ({ row }) => {
+          const isConduit = row.original.raceway_type === 'conduit';
+          const cType = row.original.conduit_type || 'EMT';
+          return (
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  const idx = branchesRef.current.indexOf(row.original);
+                  if (idx !== -1) {
+                    onUpdateBranchRef.current(idx, {
+                      ...row.original,
+                      raceway_type: isConduit ? 'tray' : 'conduit',
+                      conduit_type: isConduit ? row.original.conduit_type : (row.original.conduit_type || 'EMT'),
+                    });
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold cursor-pointer border transition ${
+                  isConduit
+                    ? 'bg-teal-100 text-teal-800 border-teal-300 hover:bg-teal-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                }`}
+                title="Click to toggle Cable Tray / Conduit"
+              >
+                {isConduit ? 'Conduit' : 'Tray'}
+              </button>
+              {isConduit && (
+                <select
+                  value={cType}
+                  onChange={e => {
+                    const idx = branchesRef.current.indexOf(row.original);
+                    if (idx !== -1) {
+                      onUpdateBranchRef.current(idx, {
+                        ...row.original,
+                        conduit_type: e.target.value as ConduitType,
+                      });
+                    }
+                  }}
+                  className="text-[11px] font-mono bg-white border border-teal-300 text-teal-900 rounded px-1 py-0.5 outline-none cursor-pointer"
+                  title="Conduit material type"
+                >
+                  <option value="EMT">EMT</option>
+                  <option value="RGS">RGS</option>
+                  <option value="PVC">PVC</option>
+                  <option value="FMC">FMC</option>
+                </select>
+              )}
+            </div>
+          );
+        },
+      },
+      {
         accessorKey: 'length_m',
         header: 'Length (m)',
         cell: ({ row }) => {
@@ -597,9 +650,42 @@ export function BranchesTable({
         },
       },
       {
+        accessorKey: 'extra_cable_m',
+        header: 'Extra Cable (m)',
+        cell: ({ row }) => {
+          if (row.original.branch_type !== 'vertical' && row.original.raceway_type !== 'conduit') {
+            return <span className="text-slate-400 text-xs block text-right pr-2">—</span>;
+          }
+          return (
+            <div className="flex items-center justify-end">
+              <EditableCellInput
+                type="number"
+                step="0.5"
+                min="0"
+                value={row.original.extra_cable_m ?? 0}
+                onSave={newExtra => {
+                  const idx = branchesRef.current.indexOf(row.original);
+                  if (idx !== -1) {
+                    const parsed = parseFloat(String(newExtra));
+                    onUpdateBranchRef.current(idx, {
+                      ...row.original,
+                      extra_cable_m: !isNaN(parsed) && parsed >= 0 ? parsed : 0,
+                    });
+                  }
+                }}
+                className="font-mono text-xs text-right border border-transparent hover:border-slate-300 focus:border-blue-500 bg-transparent px-1 py-0.5 rounded w-16 outline-none"
+              />
+            </div>
+          );
+        },
+      },
+      {
         accessorKey: 'tray_height_mm',
         header: 'Height (mm)',
         cell: ({ row }) => {
+          if (row.original.raceway_type === 'conduit') {
+            return <span className="text-slate-400 text-xs block text-right pr-2">—</span>;
+          }
           const val = row.original.tray_height_mm ?? defaultTrayHeightRef.current;
           return (
             <EditableCellInput

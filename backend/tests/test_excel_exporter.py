@@ -55,3 +55,45 @@ def test_sample_template_generation():
     assert "Branches" in wb.sheetnames
     assert wb["Cables"].max_row > 10
     assert wb["Branches"].max_row > 10
+
+
+def test_excel_export_with_conduit_branches():
+    params = CalculationParameters()
+    branches = [
+        Branch(branch_id="BR_01", node_from="A", node_to="B", level="Level 1", raceway_type="tray", length_m=10.0),
+        Branch(branch_id="CDT_01", node_from="B", node_to="EQ_1", level="Level 1", branch_type="vertical", raceway_type="conduit", conduit_type="PVC", length_m=4.5),
+    ]
+    cables = [
+        Cable(cable_tag="C1", source_node="A", dest_node="EQ_1", cable_type="power", od_mm=20.0, count=2),
+    ]
+    calc_resp = solve_routing_and_sizing(params, branches, cables)
+    excel_stream = generate_excel_report(calc_resp)
+    wb = openpyxl.load_workbook(io.BytesIO(excel_stream.getvalue()))
+
+    ws_bom = wb["Bill of Materials"]
+    bom_values = [ws_bom.cell(row=r, column=c).value for r in range(1, ws_bom.max_row + 1) for c in range(1, 7)]
+    assert any("CONDUIT RACEWAY MATERIAL SCHEDULE" in str(v) for v in bom_values if v)
+    assert any("3.0m" in str(v) and "PVC" in str(v) for v in bom_values if v)
+
+
+def test_excel_export_multi_tier_split_branch():
+    params = CalculationParameters(spare_margin_pct=0.0, max_tray_width_mm=600)
+    branches = [
+        Branch(branch_id="BR_SPLIT", node_from="A", node_to="B", level="Level 1", length_m=10.0),
+    ]
+    cables = [
+        Cable(cable_tag="C_BIG", source_node="A", dest_node="B", cable_type="power", od_mm=42.5, count=10),
+    ]
+    calc_resp = solve_routing_and_sizing(params, branches, cables)
+    excel_stream = generate_excel_report(calc_resp)
+    wb = openpyxl.load_workbook(io.BytesIO(excel_stream.getvalue()))
+
+    ws_summary = wb["Executive Summary"]
+    summary_values = [str(ws_summary.cell(row=r, column=c).value or "") for r in range(1, ws_summary.max_row + 1) for c in range(1, 5)]
+    assert any("Multi-Tier Split Branches" in v for v in summary_values)
+    assert not any(">900mm" in v for v in summary_values)
+
+    ws_branches = wb["Tray Sizing Results"]
+    branch_values = [str(ws_branches.cell(row=r, column=c).value or "") for r in range(1, ws_branches.max_row + 1) for c in range(1, 22)]
+    assert any("2 × 450 mm" in v for v in branch_values)
+

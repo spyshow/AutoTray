@@ -73,6 +73,7 @@ def generate_excel_report(data: Union[CalculationResponse, Dict[str, Any]]) -> i
         ("Overfilled Trays", f"{response.summary.overfilled_branches_count}"),
         ("Total Cable Length", f"{response.summary.total_cable_length_routed_m} m"),
         ("Total Tray Network", f"{response.summary.total_tray_length_m} m"),
+        ("Total Conduit Network", f"{getattr(response.summary, 'total_conduit_length_m', 0.0)} m"),
     ]
 
     row_kpi_lbl = 4
@@ -95,7 +96,7 @@ def generate_excel_report(data: Union[CalculationResponse, Dict[str, Any]]) -> i
     highlights = [
         ("Max Fill Branch ID", response.summary.max_fill_branch_id or "N/A"),
         ("Max Fill Ratio", f"{response.summary.max_fill_pct}%"),
-        ("Overfilled Branches (>900mm)", str(response.summary.overfilled_branches_count)),
+        ("Multi-Tier Split Branches", str(response.summary.overfilled_branches_count)),
         ("Disconnected Nodes", ", ".join(response.diagnostics.disconnected_nodes) or "None"),
         ("Missing Referenced Nodes", ", ".join(response.diagnostics.missing_nodes_referenced_in_cables) or "None"),
         ("Unrouted Cables Count", str(len(response.summary.unrouted_cables))),
@@ -122,6 +123,7 @@ def generate_excel_report(data: Union[CalculationResponse, Dict[str, Any]]) -> i
         "To Node",
         "Level",
         "Orientation",
+        "Raceway",
         "Length (m)",
         "Height (mm)",
         "Total Cables",
@@ -131,8 +133,8 @@ def generate_excel_report(data: Union[CalculationResponse, Dict[str, Any]]) -> i
         "Power Width (mm)",
         "Ctrl Width (mm)",
         "Divider (mm)",
-        "Calc Width (mm)",
-        "Commercial Width (mm)",
+        "Calc Width/Area",
+        "Commercial Size",
         "Fill Ratio (%)",
         "Status",
         "Cable Load (kg/m)",
@@ -154,32 +156,40 @@ def generate_excel_report(data: Union[CalculationResponse, Dict[str, Any]]) -> i
 
     for r_idx, b in enumerate(response.branches, 2):
         m_str = "Wall Cantilever" if getattr(b, "support_mounting_type", "ceiling_trapeze") == "wall_cantilever" else "Ceiling Trapeze"
+        is_conduit = getattr(b, "raceway_type", "tray") == "conduit"
+        raceway_str = f"Conduit ({getattr(b, 'conduit_type', 'EMT') or 'EMT'})" if is_conduit else "Cable Tray"
+        if is_conduit:
+            comm_size_val = getattr(b, "conduit_summary", None) or "-"
+        else:
+            tiers = max(1, int(getattr(b, "tray_tiers", 1) or 1))
+            comm_size_val = f"{tiers} × {b.recommended_commercial_width_mm} mm" if tiers > 1 else b.recommended_commercial_width_mm
         row_cells = [
             ws_branches.cell(row=r_idx, column=1, value=b.branch_id),
             ws_branches.cell(row=r_idx, column=2, value=b.node_from),
             ws_branches.cell(row=r_idx, column=3, value=b.node_to),
             ws_branches.cell(row=r_idx, column=4, value=b.level),
             ws_branches.cell(row=r_idx, column=5, value=str(b.branch_type or "").capitalize()),
-            ws_branches.cell(row=r_idx, column=6, value=b.length_m),
-            ws_branches.cell(row=r_idx, column=7, value=b.tray_height_mm),
-            ws_branches.cell(row=r_idx, column=8, value=b.cable_count),
-            ws_branches.cell(row=r_idx, column=9, value=b.power_cables_count),
-            ws_branches.cell(row=r_idx, column=10, value=b.control_cables_count),
-            ws_branches.cell(row=r_idx, column=11, value=b.data_cables_count),
-            ws_branches.cell(row=r_idx, column=12, value=b.power_width_mm),
-            ws_branches.cell(row=r_idx, column=13, value=b.control_width_mm),
-            ws_branches.cell(row=r_idx, column=14, value=b.barrier_width_mm),
-            ws_branches.cell(row=r_idx, column=15, value=b.calculated_width_mm),
-            ws_branches.cell(row=r_idx, column=16, value=b.recommended_commercial_width_mm),
-            ws_branches.cell(row=r_idx, column=17, value=b.fill_ratio_pct),
-            ws_branches.cell(row=r_idx, column=18, value=b.status),
-            ws_branches.cell(row=r_idx, column=19, value=getattr(b, "cable_load_kg_m", 0.0)),
-            ws_branches.cell(row=r_idx, column=20, value=getattr(b, "tray_dead_load_kg_m", 0.0)),
-            ws_branches.cell(row=r_idx, column=21, value=getattr(b, "total_load_kg_m", 0.0)),
-            ws_branches.cell(row=r_idx, column=22, value=getattr(b, "recommended_support_span_m", 2.0)),
-            ws_branches.cell(row=r_idx, column=23, value=getattr(b, "supports_count", 1)),
-            ws_branches.cell(row=r_idx, column=24, value=m_str),
-            ws_branches.cell(row=r_idx, column=25, value=", ".join(str(x) for x in b.cables_routed)),
+            ws_branches.cell(row=r_idx, column=6, value=raceway_str),
+            ws_branches.cell(row=r_idx, column=7, value=b.length_m),
+            ws_branches.cell(row=r_idx, column=8, value="-" if is_conduit else b.tray_height_mm),
+            ws_branches.cell(row=r_idx, column=9, value=b.cable_count),
+            ws_branches.cell(row=r_idx, column=10, value=b.power_cables_count),
+            ws_branches.cell(row=r_idx, column=11, value=b.control_cables_count),
+            ws_branches.cell(row=r_idx, column=12, value=b.data_cables_count),
+            ws_branches.cell(row=r_idx, column=13, value=b.power_width_mm),
+            ws_branches.cell(row=r_idx, column=14, value=b.control_width_mm),
+            ws_branches.cell(row=r_idx, column=15, value=b.barrier_width_mm),
+            ws_branches.cell(row=r_idx, column=16, value=b.calculated_width_mm),
+            ws_branches.cell(row=r_idx, column=17, value=comm_size_val),
+            ws_branches.cell(row=r_idx, column=18, value=b.fill_ratio_pct),
+            ws_branches.cell(row=r_idx, column=19, value=b.status),
+            ws_branches.cell(row=r_idx, column=20, value=getattr(b, "cable_load_kg_m", 0.0)),
+            ws_branches.cell(row=r_idx, column=21, value=getattr(b, "tray_dead_load_kg_m", 0.0)),
+            ws_branches.cell(row=r_idx, column=22, value=getattr(b, "total_load_kg_m", 0.0)),
+            ws_branches.cell(row=r_idx, column=23, value=getattr(b, "recommended_support_span_m", 2.0)),
+            ws_branches.cell(row=r_idx, column=24, value=getattr(b, "supports_count", 1)),
+            ws_branches.cell(row=r_idx, column=25, value=m_str),
+            ws_branches.cell(row=r_idx, column=26, value=", ".join(str(x) for x in b.cables_routed)),
         ]
 
         is_stripe = (r_idx % 2 == 1)
@@ -195,16 +205,19 @@ def generate_excel_report(data: Union[CalculationResponse, Dict[str, Any]]) -> i
         row_cells[2].alignment = left_align
         row_cells[3].alignment = center_align
         row_cells[4].alignment = center_align
-        for idx in range(5, 17):
+        row_cells[5].alignment = center_align
+        for idx in range(6, 18):
             row_cells[idx].alignment = right_align
-        row_cells[17].alignment = center_align
-        for idx in range(18, 23):
+        if is_conduit:
+            row_cells[16].alignment = center_align
+        row_cells[18].alignment = center_align
+        for idx in range(19, 24):
             row_cells[idx].alignment = right_align
-        row_cells[23].alignment = center_align
-        row_cells[24].alignment = left_align
+        row_cells[24].alignment = center_align
+        row_cells[25].alignment = left_align
 
         # Status badge coloring
-        status_cell = row_cells[17]
+        status_cell = row_cells[18]
         if b.status == "OK":
             status_cell.fill = status_ok_fill
             status_cell.font = status_ok_font
@@ -388,6 +401,44 @@ def generate_excel_report(data: Union[CalculationResponse, Dict[str, Any]]) -> i
         cur_row += 2
     else:
         ws_bom.cell(row=cur_row, column=1, value="No tray materials routed.").font = status_empty_font
+        cur_row += 2
+
+    # 1B. Conduits Table
+    conduit_list = getattr(bom_data, "conduits", None) if bom_data else None
+    if conduit_list:
+        ws_bom.cell(row=cur_row, column=1, value="1B. CONDUIT RACEWAY MATERIAL SCHEDULE (NEC CHAPTER 9)").font = section_font
+        cur_row += 1
+
+        conduit_headers = ["Conduit Type", "NEC Trade Size", "Total Length (m)", "Standard 3m Conduits (pcs)", "Branch Runs", "Notes (Length & Trade Size)"]
+        for col_num, h in enumerate(conduit_headers, 1):
+            cell = ws_bom.cell(row=cur_row, column=col_num, value=h)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = center_align
+            cell.border = thin_border
+        ws_bom.row_dimensions[cur_row].height = 26
+        cur_row += 1
+
+        for citem in conduit_list:
+            ws_bom.cell(row=cur_row, column=1, value=citem.conduit_type).font = bold_regular_font
+            ws_bom.cell(row=cur_row, column=2, value=citem.trade_size).font = bold_regular_font
+            ws_bom.cell(row=cur_row, column=3, value=citem.total_length_m).font = regular_font
+            ws_bom.cell(row=cur_row, column=4, value=citem.sticks_3m).font = bold_regular_font
+            ws_bom.cell(row=cur_row, column=5, value=citem.branch_count).font = regular_font
+            ws_bom.cell(row=cur_row, column=6, value=citem.notes).font = regular_font
+            for c in range(1, 7):
+                ws_bom.cell(row=cur_row, column=c).border = thin_border
+                ws_bom.cell(row=cur_row, column=c).alignment = left_align if c == 6 else center_align
+            cur_row += 1
+
+        ws_bom.cell(row=cur_row, column=1, value="Total Conduits").font = bold_regular_font
+        ws_bom.cell(row=cur_row, column=3, value=getattr(bom_data, "total_conduit_length_m", 0.0)).font = bold_regular_font
+        ws_bom.cell(row=cur_row, column=4, value=getattr(bom_data, "total_conduit_sticks_3m", 0)).font = bold_regular_font
+        for c in range(1, 7):
+            cell = ws_bom.cell(row=cur_row, column=c)
+            cell.border = thin_border
+            cell.fill = stripe_fill
+            cell.alignment = center_align
         cur_row += 2
 
     # 2. Cable Tray Fittings & In-Line Reducers Schedule

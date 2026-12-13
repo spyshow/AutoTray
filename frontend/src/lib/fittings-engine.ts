@@ -89,12 +89,15 @@ export function calculateNetworkNodeFittings(
   const nodeBranchesMap = new Map<string, ConnectedBranchInfo[]>();
   const nodeLevelsMap = new Map<string, Set<string>>();
 
-  branches.forEach(b => {
+  const trayBranches = branches.filter(b => (b.raceway_type || 'tray') !== 'conduit');
+
+  trayBranches.forEach(b => {
     const from = b.node_from?.trim();
     const to = b.node_to?.trim();
     const result = sizingMap.get(b.branch_id);
     const width = result?.recommended_commercial_width_mm || 100;
     const height = b.tray_height_mm || defaultTrayHeightMm || 60;
+    const tiers = Math.max(1, Number(result?.tray_tiers ?? 1) || 1);
 
     const branchInfo: ConnectedBranchInfo = {
       branch_id: b.branch_id,
@@ -105,6 +108,7 @@ export function calculateNetworkNodeFittings(
       width_mm: width,
       height_mm: height,
       length_m: b.length_m || 0,
+      tiers,
     };
 
     if (from) {
@@ -140,6 +144,7 @@ export function calculateNetworkNodeFittings(
     // Fitting nominal width adapts to the widest connected branch
     const maxWidth = connected.reduce((max, b) => Math.max(max, b.width_mm), 100);
     const maxHeight = connected.reduce((max, b) => Math.max(max, b.height_mm), defaultTrayHeightMm);
+    const maxTiers = connected.reduce((max, b) => Math.max(max, b.tiers ?? 1), 1);
 
     // Compute port reducers for any branch narrower than maxWidth
     const reducers: Record<string, NodePortReducer> = {};
@@ -154,12 +159,13 @@ export function calculateNetworkNodeFittings(
           height_mm: maxHeight,
           reducer_type: savedReducer?.reducer_type || 'concentric',
           enabled: savedReducer !== undefined ? savedReducer.enabled : true,
+          quantity: b.tiers ?? 1,
         };
       }
     });
 
     const is45 = is45DegFitting(selectedType);
-    const defaultQty = is45 ? 2 : 1;
+    const defaultQty = (is45 ? 2 : 1) * maxTiers;
     const qtyMultiplier = userCfg?.quantity_multiplier !== undefined ? userCfg.quantity_multiplier : defaultQty;
 
     calculatedNodes.push({
@@ -171,6 +177,7 @@ export function calculateNetworkNodeFittings(
       user_override: userOverride,
       width_mm: maxWidth,
       height_mm: maxHeight,
+      tiers: maxTiers,
       reducers,
       include_cover: userCfg?.include_cover,
       quantity_multiplier: qtyMultiplier,
@@ -237,7 +244,7 @@ export function generateFittingsAndReducersBom(nodes: CalculatedNodeFitting[]): 
         }
 
         const rg = reducerGroups.get(rKey)!.item;
-        rg.quantity += 1;
+        rg.quantity += Math.max(1, r.quantity ?? 1);
         rg.locations.push({ node_id: node.node_id, branch_id: r.branch_id });
       }
     });

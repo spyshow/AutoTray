@@ -56,6 +56,7 @@ class NodePortReducer(BaseModel):
     height_mm: float
     reducer_type: str = "concentric"
     enabled: bool = True
+    quantity: int = 1
 
 
 class NodeFittingConfig(BaseModel):
@@ -77,6 +78,7 @@ class ConnectedBranchInfo(BaseModel):
     width_mm: int
     height_mm: float
     length_m: float
+    tiers: int = 1
 
 
 class CalculatedNodeFitting(BaseModel):
@@ -88,6 +90,7 @@ class CalculatedNodeFitting(BaseModel):
     user_override: bool = False
     width_mm: int
     height_mm: float
+    tiers: int = 1
     reducers: Dict[str, NodePortReducer] = Field(default_factory=dict)
     include_cover: bool = False
     quantity_multiplier: int = 1
@@ -111,6 +114,8 @@ class CalculationParameters(BaseModel):
     structural_safety_margin_pct: float = Field(15.0, ge=0.0, le=100.0, description="Structural safety load margin (e.g. 15%)")
     tray_sheet_thickness_mm: float = Field(1.5, ge=0.5, le=5.0, description="Cable tray sheet steel thickness in mm")
     default_mounting_type: str = Field("ceiling_trapeze", description="Default support mounting style: ceiling_trapeze or wall_cantilever")
+    default_conduit_type: str = Field("EMT", description="Default conduit type: EMT, RGS, PVC, or FMC")
+    max_tray_width_mm: int = Field(600, ge=50, le=700, description="Maximum single cable tray commercial width in mm before multi-tier splitting")
 
 
 class Branch(BaseModel):
@@ -119,7 +124,10 @@ class Branch(BaseModel):
     node_to: str = Field(..., description="Ending node / junction", validation_alias=AliasChoices("node_to", "to_node", "to"))
     level: str = Field("Level 1", description="Floor / Elevation level (e.g. Level 1, Level 2, Transition)")
     branch_type: str = Field("horizontal", description="Orientation: horizontal or vertical (riser)", validation_alias=AliasChoices("branch_type", "type", "orientation"))
+    raceway_type: str = Field("tray", description="Raceway system: tray or conduit", validation_alias=AliasChoices("raceway_type", "raceway"))
+    conduit_type: Optional[str] = Field("EMT", description="Conduit material type: EMT, RGS, PVC, FMC")
     length_m: float = Field(..., gt=0.0, description="Tray segment length in meters", validation_alias=AliasChoices("length_m", "length", "distance_m", "distance"))
+    extra_cable_m: Optional[float] = Field(0.0, ge=0.0, description="Extra un-trayed cable length (m) to equipment for drops", validation_alias=AliasChoices("extra_cable_m", "extra_cable", "tail_length_m"))
     tray_height_mm: Optional[float] = Field(None, description="Tray side height in mm (defaults to global setting)", validation_alias=AliasChoices("tray_height_mm", "height_mm", "tray_height", "height"))
     mounting_type: Optional[str] = Field(None, description="Support mounting style: ceiling_trapeze or wall_cantilever", validation_alias=AliasChoices("mounting_type", "mounting", "support_type"))
     weight_override_kg_m: Optional[float] = Field(None, description="Optional manual override for branch linear weight", validation_alias=AliasChoices("weight_override_kg_m", "weight_override"))
@@ -138,6 +146,33 @@ class Branch(BaseModel):
         if "vert" in s or "riser" in s:
             return "vertical"
         return "horizontal"
+
+    @field_validator("raceway_type", mode="before")
+    @classmethod
+    def normalize_raceway_type(cls, v: Any) -> str:
+        s = str(v or "").strip().lower()
+        if "conduit" in s:
+            return "conduit"
+        return "tray"
+
+    @field_validator("conduit_type", mode="before")
+    @classmethod
+    def normalize_conduit_type(cls, v: Any) -> str:
+        s = str(v or "").strip().upper()
+        if s in {"EMT", "RGS", "PVC", "FMC"}:
+            return s
+        return "EMT"
+
+    @field_validator("extra_cable_m", mode="before")
+    @classmethod
+    def validate_extra_cable_m(cls, v: Any) -> float:
+        if v is None or v == "":
+            return 0.0
+        try:
+            val = float(v)
+            return val if val >= 0 else 0.0
+        except (ValueError, TypeError):
+            return 0.0
 
     @field_validator("tray_height_mm", mode="before")
     @classmethod
@@ -209,12 +244,28 @@ class CableRoutedDetail(BaseModel):
     total_weight_kg: float = 0.0
 
 
+class ConduitSizingItem(BaseModel):
+    category: str
+    conduit_type: str
+    trade_size: str
+    quantity: int
+    cable_count: int
+    cable_area_mm2: float
+    internal_area_mm2: float
+    nec_limit_pct: float
+    fill_pct: float
+
+
 class BranchSizingResult(BaseModel):
     branch_id: str
     node_from: str
     node_to: str
     level: str = "Level 1"
     branch_type: str = "horizontal"
+    raceway_type: str = "tray"
+    conduit_type: Optional[str] = None
+    conduits: List[ConduitSizingItem] = Field(default_factory=list)
+    conduit_summary: Optional[str] = None
     length_m: float = 0.0
     tray_height_mm: float = 60.0
     cable_count: int
@@ -227,6 +278,7 @@ class BranchSizingResult(BaseModel):
     barrier_width_mm: float = 0.0
     calculated_width_mm: float
     recommended_commercial_width_mm: int
+    tray_tiers: int = 1
     fill_ratio_pct: float
     cables_routed: List[str]
     cables_detail: List[CableRoutedDetail] = []
@@ -265,6 +317,7 @@ class CalculationSummary(BaseModel):
     max_fill_pct: float = 0.0
     total_cable_length_routed_m: float = 0.0
     total_tray_length_m: float = 0.0
+    total_conduit_length_m: float = 0.0
     overfilled_branches_count: int = 0
 
 
@@ -316,14 +369,26 @@ class ReducerBomItem(BaseModel):
     locations: List[Dict[str, str]] = Field(default_factory=list)
 
 
+class ConduitBomItem(BaseModel):
+    conduit_type: str
+    trade_size: str
+    total_length_m: float
+    sticks_3m: int
+    branch_count: int
+    notes: str
+
+
 class BillOfMaterials(BaseModel):
     trays: List[TrayBomItem] = []
+    conduits: List[ConduitBomItem] = []
     accessories: List[AccessoryBomItem] = []
     cables_summary: List[CableBomItem] = []
     fittings: List[FittingBomItem] = []
     reducers: List[ReducerBomItem] = []
     total_tray_length_m: float = 0.0
     total_sections_3m: int = 0
+    total_conduit_length_m: float = 0.0
+    total_conduit_sticks_3m: int = 0
     total_cable_length_m: float = 0.0
     total_fittings_count: int = 0
     total_reducers_count: int = 0

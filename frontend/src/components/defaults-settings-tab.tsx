@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { CalculationParameters, Cable } from '@/lib/types';
+import { CalculationParameters, Cable, ConduitType } from '@/lib/types';
 import { STANDARD_COMMERCIAL_WIDTHS } from '@/lib/client-calculator';
 import {
   LOW_VOLTAGE_CABLE_CATALOG,
@@ -504,6 +504,38 @@ export function DefaultsSettingsTab({
               </div>
             </div>
 
+            {/* Maximum Single Tray Width Selector */}
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-2">
+              <div className="flex justify-between items-center">
+                <span className="font-semibold text-xs text-slate-700 block">
+                  Maximum Single Tray Width:
+                </span>
+                <span className="font-mono text-blue-600 font-bold text-xs bg-white px-2 py-0.5 rounded border border-slate-200">
+                  {parameters.max_tray_width_mm ?? 600} mm
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Branches requiring wider capacity than this limit automatically split into balanced multi-tier runs (e.g., 2 &times; 450 mm).
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {[300, 400, 450, 500, 600, 700].map(w => (
+                  <button
+                    key={w}
+                    onClick={() =>
+                      onChangeParameters({ ...parameters, max_tray_width_mm: w })
+                    }
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-medium transition cursor-pointer ${
+                      (parameters.max_tray_width_mm ?? 600) === w
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {w} mm
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Structural Safety Margin */}
             <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-2">
               <div className="flex justify-between items-center text-xs font-semibold text-slate-700">
@@ -575,6 +607,24 @@ export function DefaultsSettingsTab({
                     ? 'Ceiling Trapeze'
                     : 'Wall Cantilever'}
                 </button>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-200/70">
+                <span className="text-[11px] font-semibold text-slate-700">Default Conduit Type:</span>
+                <select
+                  value={parameters.default_conduit_type || 'EMT'}
+                  onChange={e =>
+                    onChangeParameters({
+                      ...parameters,
+                      default_conduit_type: e.target.value as ConduitType,
+                    })
+                  }
+                  className="px-2 py-0.5 rounded text-[11px] font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer shadow-2xs"
+                >
+                  <option value="EMT">EMT (Electrical Metallic)</option>
+                  <option value="RGS">RGS (Rigid Galvanized)</option>
+                  <option value="PVC">PVC (Rigid PVC Sch. 40)</option>
+                  <option value="FMC">FMC (Flexible Metallic)</option>
+                </select>
               </div>
             </div>
 
@@ -1012,18 +1062,27 @@ export function DefaultsSettingsTab({
                 Active commercial standard sizes:
               </p>
               <div className="flex flex-wrap gap-1.5">
-                {STANDARD_COMMERCIAL_WIDTHS.map(w => (
-                  <Badge
-                    key={w}
-                    variant="outline"
-                    className="font-mono text-xs font-semibold px-2 py-0.5 bg-slate-50 text-slate-800 border-slate-300"
-                  >
-                    {w} mm
-                  </Badge>
-                ))}
+                {STANDARD_COMMERCIAL_WIDTHS.map(w => {
+                  const maxAllowed = parameters.max_tray_width_mm ?? 600;
+                  const isDisabled = w > maxAllowed;
+                  return (
+                    <Badge
+                      key={w}
+                      variant="outline"
+                      className={`font-mono text-xs font-semibold px-2 py-0.5 ${
+                        isDisabled
+                          ? 'bg-slate-100 text-slate-400 border-slate-200 line-through opacity-60'
+                          : 'bg-slate-50 text-slate-800 border-slate-300'
+                      }`}
+                      title={isDisabled ? `Exceeds active max (${maxAllowed} mm)` : `Active commercial width (${w} mm)`}
+                    >
+                      {w} mm
+                    </Badge>
+                  );
+                })}
               </div>
               <p className="text-[11px] text-slate-500 mt-2">
-                Range: <strong>50 ➔ 700 mm</strong>. Calculated widths exceeding 700 mm automatically trigger the <code className="text-red-600 font-bold">OVERFILL_SPLIT_TIER</code> status flag.
+                Range: <strong>50 ➔ {parameters.max_tray_width_mm ?? 600} mm</strong>. Calculated widths exceeding {parameters.max_tray_width_mm ?? 600} mm automatically split into balanced multi-tier runs (<code className="text-red-600 font-bold">OVERFILL_SPLIT_TIER</code>).
               </p>
             </div>
 

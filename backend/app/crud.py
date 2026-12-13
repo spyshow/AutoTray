@@ -47,6 +47,8 @@ def db_project_to_detail(p: ProjectModel) -> ProjectDetail:
             structural_safety_margin_pct=p.parameters.structural_safety_margin_pct,
             tray_sheet_thickness_mm=p.parameters.tray_sheet_thickness_mm,
             default_mounting_type=p.parameters.default_mounting_type,
+            default_conduit_type=getattr(p.parameters, "default_conduit_type", "EMT") or "EMT",
+            max_tray_width_mm=int(getattr(p.parameters, "max_tray_width_mm", 600) or 600),
         )
     else:
         params = CalculationParameters()
@@ -58,7 +60,10 @@ def db_project_to_detail(p: ProjectModel) -> ProjectDetail:
             node_to=b.node_to,
             level=b.level,
             branch_type=b.branch_type,
+            raceway_type=getattr(b, "raceway_type", "tray") or "tray",
+            conduit_type=getattr(b, "conduit_type", "EMT") or "EMT",
             length_m=b.length_m,
+            extra_cable_m=float(getattr(b, "extra_cable_m", 0.0) or 0.0),
             tray_height_mm=b.tray_height_mm,
             mounting_type=b.mounting_type,
             weight_override_kg_m=b.weight_override_kg_m,
@@ -190,6 +195,8 @@ def create_project(db: Session, project_in: ProjectCreate) -> ProjectDetail:
         structural_safety_margin_pct=params.structural_safety_margin_pct or 15.0,
         tray_sheet_thickness_mm=params.tray_sheet_thickness_mm or 1.5,
         default_mounting_type=params.default_mounting_type or "ceiling_trapeze",
+        default_conduit_type=getattr(params, "default_conduit_type", "EMT") or "EMT",
+        max_tray_width_mm=int(getattr(params, "max_tray_width_mm", 600) or 600),
     )
     db.add(pm)
 
@@ -203,7 +210,10 @@ def create_project(db: Session, project_in: ProjectCreate) -> ProjectDetail:
                 node_to=b.node_to,
                 level=b.level,
                 branch_type=b.branch_type,
+                raceway_type=getattr(b, "raceway_type", "tray") or "tray",
+                conduit_type=getattr(b, "conduit_type", "EMT") or "EMT",
                 length_m=b.length_m,
+                extra_cable_m=float(getattr(b, "extra_cable_m", 0.0) or 0.0),
                 tray_height_mm=b.tray_height_mm,
                 mounting_type=b.mounting_type,
                 weight_override_kg_m=b.weight_override_kg_m,
@@ -291,6 +301,8 @@ def update_project(db: Session, project_id: str, project_in: ProjectUpdate) -> O
         p.parameters.structural_safety_margin_pct = params.structural_safety_margin_pct or 15.0
         p.parameters.tray_sheet_thickness_mm = params.tray_sheet_thickness_mm or 1.5
         p.parameters.default_mounting_type = params.default_mounting_type or "ceiling_trapeze"
+        p.parameters.default_conduit_type = getattr(params, "default_conduit_type", "EMT") or "EMT"
+        p.parameters.max_tray_width_mm = int(getattr(params, "max_tray_width_mm", 600) or 600)
 
     # Replace branches if provided
     if project_in.branches is not None:
@@ -303,7 +315,10 @@ def update_project(db: Session, project_id: str, project_in: ProjectUpdate) -> O
                 node_to=b.node_to,
                 level=b.level,
                 branch_type=b.branch_type,
+                raceway_type=getattr(b, "raceway_type", "tray") or "tray",
+                conduit_type=getattr(b, "conduit_type", "EMT") or "EMT",
                 length_m=b.length_m,
+                extra_cable_m=float(getattr(b, "extra_cable_m", 0.0) or 0.0),
                 tray_height_mm=b.tray_height_mm,
                 mounting_type=b.mounting_type,
                 weight_override_kg_m=b.weight_override_kg_m,

@@ -254,3 +254,87 @@ def test_project_floor_plans_and_manual_length():
     del_resp = client.delete(f"/api/v1/projects/{proj_id}")
     assert del_resp.status_code == 200
 
+
+def test_branch_extra_cable_m_persistence():
+    proj_id = "PRJ_TEST_EXTRA_CABLE_01"
+    client.delete(f"/api/v1/projects/{proj_id}")
+
+    payload = {
+        "id": proj_id,
+        "name": "Extra Cable Persistence Test",
+        "code": "EC-01",
+        "parameters": {},
+        "branches": [
+            {
+                "branch_id": "BR_DROP_1",
+                "node_from": "N1",
+                "node_to": "EQ_1",
+                "level": "Level 1",
+                "branch_type": "vertical",
+                "length_m": 3.0,
+                "extra_cable_m": 2.5,
+            }
+        ],
+        "cables": [],
+    }
+    create_resp = client.post("/api/v1/projects", json=payload)
+    assert create_resp.status_code == 200
+    created = create_resp.json()
+    assert created["branches"][0]["extra_cable_m"] == 2.5
+
+    get_resp = client.get(f"/api/v1/projects/{proj_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["branches"][0]["extra_cable_m"] == 2.5
+
+    client.delete(f"/api/v1/projects/{proj_id}")
+
+
+def test_branch_conduit_raceway_persistence():
+    proj_id = "PRJ_TEST_CONDUIT_01"
+    client.delete(f"/api/v1/projects/{proj_id}")
+
+    payload = {
+        "id": proj_id,
+        "name": "Conduit Persistence Test",
+        "code": "CDT-01",
+        "parameters": {"default_conduit_type": "RGS"},
+        "branches": [
+            {
+                "branch_id": "CDT_BR_1",
+                "node_from": "N1",
+                "node_to": "EQ_1",
+                "level": "Level 1",
+                "branch_type": "vertical",
+                "raceway_type": "conduit",
+                "conduit_type": "RGS",
+                "length_m": 4.0,
+            }
+        ],
+        "cables": [],
+    }
+    create_resp = client.post("/api/v1/projects", json=payload)
+    assert create_resp.status_code == 200
+    created = create_resp.json()
+    assert created["parameters"]["default_conduit_type"] == "RGS"
+    assert created["parameters"]["max_tray_width_mm"] == 600
+    assert created["branches"][0]["raceway_type"] == "conduit"
+    assert created["branches"][0]["conduit_type"] == "RGS"
+
+    upd_resp = client.put(
+        f"/api/v1/projects/{proj_id}",
+        json={"parameters": {"default_conduit_type": "RGS", "max_tray_width_mm": 500}},
+    )
+    assert upd_resp.status_code == 200
+    assert upd_resp.json()["parameters"]["max_tray_width_mm"] == 500
+
+    get_resp = client.get(f"/api/v1/projects/{proj_id}")
+    assert get_resp.status_code == 200
+    detail = get_resp.json()
+    assert detail["parameters"]["max_tray_width_mm"] == 500
+    assert detail["branches"][0]["raceway_type"] == "conduit"
+    assert detail["branches"][0]["conduit_type"] == "RGS"
+
+    client.delete(f"/api/v1/projects/{proj_id}")
+
+
+

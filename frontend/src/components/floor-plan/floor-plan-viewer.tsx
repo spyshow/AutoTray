@@ -6,6 +6,8 @@ import {
   Branch,
   NodeCanvasPosition,
   LevelPlanMetadata,
+  RacewayType,
+  ConduitType,
 } from '@/lib/types';
 import {
   Point,
@@ -20,7 +22,10 @@ import {
   calculateLevelBranchBadgeLayouts,
   calculateZoomPan,
   groupLevelEquipmentDrops,
+  computeDefaultDropBoxPosition,
   getLastLevelElevation,
+  getNextDefaultNodeId,
+  resolveNodeLabelOffset,
   mapPointBetweenLevels,
   getOrderedLevels,
   applyLevelOrderAndRenames,
@@ -33,7 +38,7 @@ import {
   renamePlanBlob,
 } from '@/lib/plan-storage';
 import { renderPdfPageToCanvas, getPdfPageDimensions } from '@/lib/pdf-loader';
-import { incrementIdentifier, getNextBranchId, formatBranchCanvasLabel } from '@/lib/utils';
+import { getNextBranchId, formatBranchCanvasLabel } from '@/lib/utils';
 import { FloorPlanToolbar, FloorPlanTool } from './floor-plan-toolbar';
 import { CalibrateModal } from './calibrate-modal';
 import { NodePlacementPopover } from './node-placement-popover';
@@ -51,7 +56,8 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { AlertTriangle, Trash2, Upload } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { AlertTriangle, Trash2, Upload, Layers, Plus } from 'lucide-react';
 
 interface FloorPlanViewerProps {
   project: Project;
@@ -169,16 +175,29 @@ export function FloorPlanViewer({
   // Node placement state
   const [placementPoint, setPlacementPoint] = useState<Point | null>(null);
   const [isPlacementModalOpen, setIsPlacementModalOpen] = useState(false);
+  const [lastAddedNodeId, setLastAddedNodeId] = useState<string | null>(null);
 
   // Vertical Riser modal state
   const [riserSourceNode, setRiserSourceNode] = useState<string | null>(null);
   const [isRiserModalOpen, setIsRiserModalOpen] = useState(false);
+
+  // Branch tracing raceway mode (Cable Tray vs Conduit)
+  const [traceRacewayType, setTraceRacewayType] = useState<RacewayType>('tray');
+  const [traceConduitType, setTraceConduitType] = useState<ConduitType>(
+    project.parameters.default_conduit_type || 'EMT'
+  );
 
   // PDF Page Picker state
   const [isPagePickerOpen, setIsPagePickerOpen] = useState(false);
 
   // Manage Levels modal state
   const [isManageLevelsOpen, setIsManageLevelsOpen] = useState(false);
+
+  // Add New Level modal state
+  const [isAddLevelOpen, setIsAddLevelOpen] = useState(false);
+  const [newLevelName, setNewLevelName] = useState('');
+  const [newLevelElevation, setNewLevelElevation] = useState('');
+  const [addLevelError, setAddLevelError] = useState<string | null>(null);
 
   // Drawer & selection state
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -393,6 +412,34 @@ export function FloorPlanViewer({
     };
   }, []);
 
+  // Ensure drag/pan state clears even if mouseup happens outside the viewport container
+  useEffect(() => {
+    const isAnyDragging =
+      isPanning ||
+      Boolean(draggingNodeId) ||
+      Boolean(draggingNodeLabelId) ||
+      Boolean(draggingBranchBadgeId) ||
+      Boolean(draggingDropGroupParentId);
+    if (!isAnyDragging) return;
+
+    const handleWindowMouseUp = () => {
+      setIsPanning(false);
+      setDraggingNodeId(null);
+      setDraggingNodeLabelId(null);
+      setDraggingBranchBadgeId(null);
+      setDraggingDropGroupParentId(null);
+    };
+
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => window.removeEventListener('mouseup', handleWindowMouseUp);
+  }, [
+    isPanning,
+    draggingNodeId,
+    draggingNodeLabelId,
+    draggingBranchBadgeId,
+    draggingDropGroupParentId,
+  ]);
+
   // Handle plan file upload
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -426,10 +473,11 @@ export function FloorPlanViewer({
       }
       setDrawingSize(dims);
 
-      // Update project metadata
+      // Update project metadata while preserving existing level settings (defaultElevationM, order, origin, rotation)
       const updatedPlans: Record<string, LevelPlanMetadata> = {
         ...(project.floor_plans || {}),
         [activeLevel]: {
+          ...(currentLevelPlan || {}),
           level: activeLevel,
           fileName: file.name,
           pageNumber: 1,
@@ -611,16 +659,25 @@ export function FloorPlanViewer({
     };
   }, [project.cables, project.branches, project.node_positions]);
 
-  // Compute default sequential node identifier
-  const defaultNextNodeId = useMemo(() => {
-    if (availableOptions.length === 0) return 'N01';
-    const highestNode = availableOptions[availableOptions.length - 1];
-    return incrementIdentifier(highestNode);
-  }, [availableOptions]);
+  // Compute default sequential node identifier from last added node + 1
+  const defaultNextNodeId = useMemo(
+    () =>
+      getNextDefaultNodeId(
+        project.node_positions,
+        activeLevel,
+        currentLevelPlan?.lastAddedNodeId || lastAddedNodeId || undefined
+      ),
+    [project.node_positions, activeLevel, currentLevelPlan?.lastAddedNodeId, lastAddedNodeId]
+  );
 
   const defaultLevelElevation = useMemo(
-    () => getLastLevelElevation(project.node_positions, activeLevel),
-    [project.node_positions, activeLevel]
+    () =>
+      getLastLevelElevation(
+        project.node_positions,
+        activeLevel,
+        currentLevelPlan?.defaultElevationM
+      ),
+    [project.node_positions, activeLevel, currentLevelPlan?.defaultElevationM]
   );
 
   // Snap target under cursor in trace mode
@@ -718,17 +775,29 @@ export function FloorPlanViewer({
 
     // Node Label dragging (independently repositions node tag with leader line)
     if (draggingNodeLabelId && project.node_positions) {
+      const movedPx = Math.hypot(
+        e.clientX - nodeMouseDownPosRef.current.x,
+        e.clientY - nodeMouseDownPosRef.current.y
+      );
+      if (movedPx < 4) return;
       const existing = project.node_positions[draggingNodeLabelId];
       if (existing) {
-        const dx = Math.round(intrinsic.x - existing.x);
-        const dy = Math.round(intrinsic.y - existing.y);
+        const labelW = Math.max(34, draggingNodeLabelId.length * 6.5 + 8);
+        const nextOffset = resolveNodeLabelOffset(
+          {
+            x: intrinsic.x - existing.x,
+            y: intrinsic.y - existing.y,
+          },
+          rotation,
+          labelW
+        );
         onUpdateProject({
           ...project,
           node_positions: {
             ...project.node_positions,
             [draggingNodeLabelId]: {
               ...existing,
-              label_offset: { x: dx, y: dy },
+              label_offset: nextOffset,
             },
           },
         });
@@ -765,7 +834,8 @@ export function FloorPlanViewer({
       const grouping = groupLevelEquipmentDrops(
         project.node_positions,
         project.branches,
-        activeLevel
+        activeLevel,
+        { drawingSize, rotation }
       );
       const grp = grouping.groups.find((g) => g.parentNodeId === draggingDropGroupParentId);
       if (grp) {
@@ -895,6 +965,8 @@ export function FloorPlanViewer({
       node_to: nodeB,
       level: activeLevel,
       branch_type: 'horizontal',
+      raceway_type: traceRacewayType,
+      conduit_type: traceRacewayType === 'conduit' ? traceConduitType : undefined,
       length_m: Math.max(lenM, 0.5),
       tray_height_mm: project.parameters.default_tray_height_mm || 60,
       is_manual_length: false,
@@ -1029,6 +1101,11 @@ export function FloorPlanViewer({
 
   // Confirm Node Placement
   const handleConfirmNodePlacement = (nodeId: string, pt: Point, elevationM?: number) => {
+    const resolvedElevation =
+      elevationM !== undefined && !Number.isNaN(elevationM)
+        ? elevationM
+        : defaultLevelElevation;
+
     const updatedPositions: Record<string, NodeCanvasPosition> = {
       ...(project.node_positions || {}),
     };
@@ -1037,12 +1114,35 @@ export function FloorPlanViewer({
       x: Math.round(pt.x),
       y: Math.round(pt.y),
       level: activeLevel,
-      elevation_m: elevationM,
+      elevation_m: resolvedElevation,
     };
+
+    const updatedPlans: Record<string, LevelPlanMetadata> = {
+      ...(project.floor_plans || {}),
+      [activeLevel]: {
+        ...(currentLevelPlan || {
+          level: activeLevel,
+          fileName: '',
+          pageNumber: 1,
+          pixelsPerMeter: 0,
+          knownDistanceM: 0,
+          imageWidth: drawingSize.width,
+          imageHeight: drawingSize.height,
+        }),
+        lastAddedNodeId: nodeId,
+        defaultElevationM:
+          elevationM !== undefined && !Number.isNaN(elevationM)
+            ? elevationM
+            : currentLevelPlan?.defaultElevationM ?? resolvedElevation,
+      },
+    };
+
+    setLastAddedNodeId(nodeId);
 
     onUpdateProject({
       ...project,
       node_positions: updatedPositions,
+      floor_plans: updatedPlans,
     });
 
     setPlacementPoint(null);
@@ -1057,6 +1157,9 @@ export function FloorPlanViewer({
     targetNodes?: string[];
     targetLevel: string;
     heightM: number;
+    extraCableM?: number;
+    racewayType?: RacewayType;
+    conduitType?: ConduitType;
     targetPosition: NodeCanvasPosition;
   }) => {
     const targetNodes =
@@ -1091,7 +1194,13 @@ export function FloorPlanViewer({
           node_to: tNode,
           level: activeLevel,
           branch_type: 'vertical',
+          raceway_type: payload.racewayType || 'tray',
+          conduit_type:
+            (payload.racewayType || 'tray') === 'conduit'
+              ? payload.conduitType || project.parameters.default_conduit_type || 'EMT'
+              : undefined,
           length_m: payload.heightM,
+          extra_cable_m: isSameLevelDrop ? (payload.extraCableM ?? 0) : 0,
           is_manual_length: true,
         });
       }
@@ -1146,6 +1255,64 @@ export function FloorPlanViewer({
     onUpdateProject({
       ...project,
       node_positions: updatedPositions,
+      branches: updatedBranches,
+    });
+  };
+
+  // Snap an off-canvas or misplaced equipment drop box back beside its parent node within bounds
+  const handleResetDropBoxPosition = (parentNodeId: string) => {
+    const grp = levelDropGrouping.groups.find((g) => g.parentNodeId === parentNodeId);
+    if (!grp || !project.node_positions) return;
+
+    const nextPos = computeDefaultDropBoxPosition(
+      grp.parentPosition,
+      grp.boxWidth,
+      grp.boxHeight,
+      drawingSize,
+      rotation
+    );
+    const updatedPositions = { ...project.node_positions };
+    grp.drops.forEach((d) => {
+      const existing = updatedPositions[d.nodeId];
+      if (existing) {
+        updatedPositions[d.nodeId] = {
+          ...existing,
+          x: nextPos.x,
+          y: nextPos.y,
+          parent_node_id: parentNodeId,
+        };
+      }
+    });
+    onUpdateProject({
+      ...project,
+      node_positions: updatedPositions,
+    });
+  };
+
+  // Update extra cable length (m) on a drop branch
+  const handleUpdateBranchExtraCable = (branchId: string, extraCableM: number) => {
+    const updatedBranches = project.branches.map((b) =>
+      b.branch_id === branchId ? { ...b, extra_cable_m: extraCableM } : b
+    );
+    onUpdateProject({
+      ...project,
+      branches: updatedBranches,
+    });
+  };
+
+  // Update raceway system (tray vs conduit) and conduit type on a branch
+  const handleUpdateBranchRaceway = (
+    branchId: string,
+    racewayType: RacewayType,
+    conduitType: ConduitType
+  ) => {
+    const updatedBranches = project.branches.map((b) =>
+      b.branch_id === branchId
+        ? { ...b, raceway_type: racewayType, conduit_type: conduitType }
+        : b
+    );
+    onUpdateProject({
+      ...project,
       branches: updatedBranches,
     });
   };
@@ -1272,14 +1439,29 @@ export function FloorPlanViewer({
       delete updatedFittings[oldId];
     }
 
+    let updatedFloorPlans = project.floor_plans;
+    if (isRenamed && updatedFloorPlans?.[level]?.lastAddedNodeId === oldId) {
+      updatedFloorPlans = {
+        ...updatedFloorPlans,
+        [level]: {
+          ...updatedFloorPlans[level],
+          lastAddedNodeId: newId,
+        },
+      };
+    }
+
     onUpdateProject({
       ...project,
       node_positions: updatedPositions,
       branches: updatedBranches,
       cables: updatedCables,
       node_fittings: updatedFittings,
+      floor_plans: updatedFloorPlans,
     });
 
+    if (isRenamed) {
+      setLastAddedNodeId(newId);
+    }
     if (selectedNodeId === oldId) {
       setSelectedNodeId(newId);
     }
@@ -1349,6 +1531,91 @@ export function FloorPlanViewer({
     });
   };
 
+  // Open Add New Floor Level modal with next sequential Level name & current default elevation
+  const handleOpenAddLevelModal = () => {
+    const existingLower = new Set(allLevels.map((l) => l.trim().toLowerCase()));
+    let num = allLevels.length + 1;
+    let candidate = `Level ${num}`;
+    while (existingLower.has(candidate.toLowerCase())) {
+      num += 1;
+      candidate = `Level ${num}`;
+    }
+    setNewLevelName(candidate);
+    setNewLevelElevation(
+      defaultLevelElevation !== undefined && !Number.isNaN(defaultLevelElevation)
+        ? String(defaultLevelElevation)
+        : ''
+    );
+    setAddLevelError(null);
+    setIsAddLevelOpen(true);
+  };
+
+  const handleConfirmAddLevel = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanName = newLevelName.trim();
+    if (!cleanName) {
+      setAddLevelError('Level name cannot be empty.');
+      return;
+    }
+    if (allLevels.some((lvl) => lvl.trim().toLowerCase() === cleanName.toLowerCase())) {
+      setAddLevelError(`Level "${cleanName}" already exists.`);
+      return;
+    }
+
+    const trimmedElev = newLevelElevation.trim();
+    let parsedElev: number | undefined;
+    if (trimmedElev !== '') {
+      const num = Number(trimmedElev);
+      if (!Number.isFinite(num)) {
+        setAddLevelError('Default tray elevation must be a valid number in meters.');
+        return;
+      }
+      parsedElev = num;
+    }
+
+    const updatedPlans: Record<string, LevelPlanMetadata> = {
+      ...(project.floor_plans || {}),
+    };
+    allLevels.forEach((lvl, idx) => {
+      const existing = updatedPlans[lvl];
+      if (existing) {
+        if (typeof existing.order !== 'number') {
+          updatedPlans[lvl] = { ...existing, order: idx };
+        }
+      } else {
+        updatedPlans[lvl] = {
+          level: lvl,
+          fileName: '',
+          pageNumber: 1,
+          pixelsPerMeter: 0,
+          knownDistanceM: 0,
+          imageWidth: 2000,
+          imageHeight: 1500,
+          order: idx,
+        };
+      }
+    });
+
+    updatedPlans[cleanName] = {
+      level: cleanName,
+      fileName: '',
+      pageNumber: 1,
+      pixelsPerMeter: 0,
+      knownDistanceM: 0,
+      imageWidth: 2000,
+      imageHeight: 1500,
+      order: allLevels.length,
+      ...(parsedElev !== undefined ? { defaultElevationM: parsedElev } : {}),
+    };
+
+    onUpdateProject({
+      ...project,
+      floor_plans: updatedPlans,
+    });
+    setActiveLevel(cleanName);
+    setIsAddLevelOpen(false);
+  };
+
   // Filter branches and nodes on active level
   const activeLevelBranches = useMemo(() => {
     return project.branches.filter((b) => b.level === activeLevel);
@@ -1366,9 +1633,10 @@ export function FloorPlanViewer({
     return groupLevelEquipmentDrops(
       project.node_positions || {},
       project.branches,
-      activeLevel
+      activeLevel,
+      { drawingSize, rotation }
     );
-  }, [project.node_positions, project.branches, activeLevel]);
+  }, [project.node_positions, project.branches, activeLevel, drawingSize, rotation]);
 
   // Precompute compact single-line pill badge metrics and collision-free layout
   const { visibleLevelBranches, branchBadgeLayouts } = useMemo(() => {
@@ -1484,54 +1752,16 @@ export function FloorPlanViewer({
         activeLevel={activeLevel}
         allLevels={allLevels}
         onSelectLevel={setActiveLevel}
-        onAddLevel={() => {
-          const newName = prompt('Enter new elevation level name (e.g. Level 2, Mezzanine):');
-          const cleanName = newName?.trim();
-          if (!cleanName) return;
-          if (!allLevels.includes(cleanName)) {
-            const updatedPlans: Record<string, LevelPlanMetadata> = {
-              ...(project.floor_plans || {}),
-            };
-            allLevels.forEach((lvl, idx) => {
-              const existing = updatedPlans[lvl];
-              if (existing) {
-                if (typeof existing.order !== 'number') {
-                  updatedPlans[lvl] = { ...existing, order: idx };
-                }
-              } else {
-                updatedPlans[lvl] = {
-                  level: lvl,
-                  fileName: '',
-                  pageNumber: 1,
-                  pixelsPerMeter: 0,
-                  knownDistanceM: 0,
-                  imageWidth: 2000,
-                  imageHeight: 1500,
-                  order: idx,
-                };
-              }
-            });
-            updatedPlans[cleanName] = {
-              level: cleanName,
-              fileName: '',
-              pageNumber: 1,
-              pixelsPerMeter: 0,
-              knownDistanceM: 0,
-              imageWidth: 2000,
-              imageHeight: 1500,
-              order: allLevels.length,
-            };
-            onUpdateProject({
-              ...project,
-              floor_plans: updatedPlans,
-            });
-          }
-          setActiveLevel(cleanName);
-        }}
+        onAddLevel={handleOpenAddLevelModal}
         onOpenManageLevels={() => setIsManageLevelsOpen(true)}
+        defaultElevationM={defaultLevelElevation}
         planMetadata={currentLevelPlan}
         activeTool={activeTool}
         onSelectTool={setActiveTool}
+        traceRacewayType={traceRacewayType}
+        onChangeTraceRacewayType={setTraceRacewayType}
+        traceConduitType={traceConduitType}
+        onChangeTraceConduitType={setTraceConduitType}
         onUploadClick={() => fileInputRef.current?.click()}
         onOpenSheetPicker={() => setIsPagePickerOpen(true)}
         isPdf={isPdfPlan}
@@ -1593,7 +1823,7 @@ export function FloorPlanViewer({
             width={drawingSize.width}
             height={drawingSize.height}
             viewBox={`0 0 ${drawingSize.width} ${drawingSize.height}`}
-            className="absolute left-0 top-0 pointer-events-auto"
+            className="absolute left-0 top-0 pointer-events-auto overflow-visible"
           >
             {/* Defs for gradients & markers */}
             <defs>
@@ -1633,18 +1863,31 @@ export function FloorPlanViewer({
                 : [posA, posB];
               const pointsStr = branchPoints.map((p) => `${p.x},${p.y}`).join(' ');
 
+              const isConduit = branch.raceway_type === 'conduit';
               const strokeColor = isSelected
-                ? '#3b82f6'
+                ? isConduit
+                  ? '#14b8a6'
+                  : '#3b82f6'
+                : isConduit
+                ? '#0d9488'
                 : isVertical
                 ? '#ec4899'
                 : '#2563eb';
               const badgeStroke = isSelected
-                ? '#60a5fa'
+                ? isConduit
+                  ? '#2dd4bf'
+                  : '#60a5fa'
+                : isConduit
+                ? '#14b8a6'
                 : isVertical
                 ? '#f472b6'
                 : '#3b82f6';
               const leaderColor = isSelected
-                ? '#60a5fa'
+                ? isConduit
+                  ? '#2dd4bf'
+                  : '#60a5fa'
+                : isConduit
+                ? '#0d9488'
                 : isVertical
                 ? '#ec4899'
                 : '#60a5fa';
@@ -1670,13 +1913,13 @@ export function FloorPlanViewer({
                     strokeLinejoin="round"
                   />
 
-                  {/* Tray Run Polyline */}
+                  {/* Tray / Conduit Run Polyline */}
                   <polyline
                     points={pointsStr}
                     fill="none"
                     stroke={strokeColor}
-                    strokeWidth={isSelected ? 6 : 4}
-                    strokeDasharray={isVertical ? '6,4' : undefined}
+                    strokeWidth={isSelected ? (isConduit ? 5 : 6) : (isConduit ? 3 : 4)}
+                    strokeDasharray={isConduit ? '8,4' : isVertical ? '6,4' : undefined}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     filter="url(#branchShadow)"
@@ -1749,7 +1992,7 @@ export function FloorPlanViewer({
                       width={badgeW}
                       height={badgeH}
                       rx={4}
-                      fill={isSelected ? '#1e3a8a' : isVertical ? '#4a044e' : '#0f172a'}
+                      fill={isSelected ? (isConduit ? '#0f766e' : '#1e3a8a') : isConduit ? '#134e4a' : isVertical ? '#4a044e' : '#0f172a'}
                       fillOpacity={0.92}
                       stroke={badgeStroke}
                       strokeWidth={isSelected ? 1.5 : 1}
@@ -1762,8 +2005,8 @@ export function FloorPlanViewer({
                       fontWeight="bold"
                       fontFamily="monospace"
                     >
-                      <tspan fill={isSelected ? '#bfdbfe' : isVertical ? '#f472b6' : '#93c5fd'}>
-                        {shortName}
+                      <tspan fill={isSelected ? '#bfdbfe' : isConduit ? '#5eead4' : isVertical ? '#f472b6' : '#93c5fd'}>
+                        {isConduit ? `${shortName} [C]` : shortName}
                       </tspan>
                       <tspan fill="#64748b">{' · '}</tspan>
                       <tspan fill="#ffffff">{lenStr}</tspan>
@@ -1820,9 +2063,9 @@ export function FloorPlanViewer({
                       y1={lastPt.y}
                       x2={traceEndPoint.x}
                       y2={traceEndPoint.y}
-                      stroke="#3b82f6"
+                      stroke={traceRacewayType === 'conduit' ? '#0d9488' : '#3b82f6'}
                       strokeWidth={3}
-                      strokeDasharray="4,4"
+                      strokeDasharray={traceRacewayType === 'conduit' ? '8,4' : '4,4'}
                       strokeLinecap="round"
                     />
                   );
@@ -2177,12 +2420,12 @@ export function FloorPlanViewer({
 
                   {/* Node Label (independently draggable in Select mode with leader line) */}
                   {(() => {
-                    const labelOffset = pos.label_offset || { x: 0, y: -12 };
-                    const labelDist = Math.hypot(labelOffset.x, labelOffset.y);
                     const labelW = Math.max(34, nodeId.length * 6.5 + 8);
+                    const labelOffset = resolveNodeLabelOffset(pos.label_offset, rotation, labelW);
+                    const labelDist = Math.hypot(labelOffset.x, labelOffset.y);
                     return (
                       <>
-                        {labelDist > 18 && (
+                        {labelDist > 20 && (
                           <line
                             x1={(labelOffset.x / labelDist) * 7}
                             y1={(labelOffset.y / labelDist) * 7}
@@ -2209,7 +2452,7 @@ export function FloorPlanViewer({
                           <g transform={rotation ? `rotate(${-rotation})` : undefined}>
                             <rect
                               x={-labelW / 2}
-                              y={-9}
+                              y={-8}
                               width={labelW}
                               height={16}
                               rx={3}
@@ -2217,7 +2460,7 @@ export function FloorPlanViewer({
                             />
                             <text
                               x={0}
-                              y={3}
+                              y={3.5}
                               textAnchor="middle"
                               fill="#0f172a"
                               stroke="#ffffff"
@@ -2366,6 +2609,9 @@ export function FloorPlanViewer({
               .find((g) => g.parentNodeId === riserSourceNode)
               ?.drops.map((d) => d.nodeId) || []
           }
+          defaultConduitType={project.parameters.default_conduit_type || 'EMT'}
+          drawingSize={drawingSize}
+          rotation={rotation}
           onConfirm={handleConfirmRiser}
         />
       )}
@@ -2389,6 +2635,9 @@ export function FloorPlanViewer({
             levelDropGrouping.groups.find((g) => g.parentNodeId === editingNodeId)?.drops || []
           }
           onRemoveEquipmentDrop={handleRemoveEquipmentDrop}
+          onResetDropBoxPosition={handleResetDropBoxPosition}
+          onUpdateBranchExtraCable={handleUpdateBranchExtraCable}
+          onUpdateBranchRaceway={handleUpdateBranchRaceway}
           onSave={handleSaveEditedNode}
           onAddRiser={(nodeId) => {
             setEditingNodeId(null);
@@ -2411,7 +2660,7 @@ export function FloorPlanViewer({
         onSelectPage={handleSelectPdfPage}
       />
 
-      {/* Manage Levels (Rename & Reorder) Modal */}
+      {/* Manage Levels (Rename, Reorder & Default Elevations) Modal */}
       <ManageLevelsModal
         isOpen={isManageLevelsOpen}
         onClose={() => setIsManageLevelsOpen(false)}
@@ -2421,6 +2670,90 @@ export function FloorPlanViewer({
         floorPlans={project.floor_plans}
         onSave={handleSaveManagedLevels}
       />
+
+      {/* Add New Floor Level Modal */}
+      <Dialog
+        open={isAddLevelOpen}
+        onOpenChange={(open) => {
+          if (!open) setIsAddLevelOpen(false);
+        }}
+      >
+        <DialogContent className="max-w-md p-6">
+          <DialogHeader>
+            <DialogTitle className="text-lg font-semibold flex items-center gap-2">
+              <Layers className="w-5 h-5 text-blue-600" />
+              Add New Floor Level
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Define the level name and optional default cable tray elevation (meters) used for newly placed nodes on this floor.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleConfirmAddLevel} className="space-y-4 my-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Level Name
+              </label>
+              <Input
+                value={newLevelName}
+                onChange={(e) => {
+                  setNewLevelName(e.target.value);
+                  setAddLevelError(null);
+                }}
+                placeholder="e.g. Level 2, Mezzanine, Roof"
+                className="text-sm font-semibold"
+                autoFocus
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Default Tray Elevation / Height (meters, optional)
+              </label>
+              <Input
+                type="number"
+                step="0.1"
+                value={newLevelElevation}
+                onChange={(e) => {
+                  setNewLevelElevation(e.target.value);
+                  setAddLevelError(null);
+                }}
+                placeholder="e.g. 3.2"
+                className="text-sm font-mono"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Used as the default tray elevation when placing nodes on this level. You can modify it anytime in Manage Levels.
+              </p>
+            </div>
+
+            {addLevelError && (
+              <div className="text-xs text-red-600 font-medium bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
+                {addLevelError}
+              </div>
+            )}
+
+            <DialogFooter className="mt-4 pt-3 border-t border-slate-200 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddLevelOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!newLevelName.trim()}
+                className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                Add Level
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Cascade Delete Confirmation Dialog */}
       <Dialog
