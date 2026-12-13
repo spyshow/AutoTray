@@ -125,7 +125,7 @@ class Branch(BaseModel):
     level: str = Field("Level 1", description="Floor / Elevation level (e.g. Level 1, Level 2, Transition)")
     branch_type: str = Field("horizontal", description="Orientation: horizontal or vertical (riser)", validation_alias=AliasChoices("branch_type", "type", "orientation"))
     raceway_type: str = Field("tray", description="Raceway system: tray or conduit", validation_alias=AliasChoices("raceway_type", "raceway"))
-    conduit_type: Optional[str] = Field("EMT", description="Conduit material type: EMT, RGS, PVC, FMC")
+    conduit_type: Optional[str] = Field(None, description="Conduit material type: EMT, RGS, PVC, FMC")
     length_m: float = Field(..., gt=0.0, description="Tray segment length in meters", validation_alias=AliasChoices("length_m", "length", "distance_m", "distance"))
     extra_cable_m: Optional[float] = Field(0.0, ge=0.0, description="Extra un-trayed cable length (m) to equipment for drops", validation_alias=AliasChoices("extra_cable_m", "extra_cable", "tail_length_m"))
     tray_height_mm: Optional[float] = Field(None, description="Tray side height in mm (defaults to global setting)", validation_alias=AliasChoices("tray_height_mm", "height_mm", "tray_height", "height"))
@@ -157,11 +157,15 @@ class Branch(BaseModel):
 
     @field_validator("conduit_type", mode="before")
     @classmethod
-    def normalize_conduit_type(cls, v: Any) -> str:
-        s = str(v or "").strip().upper()
+    def normalize_conduit_type(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        s = str(v).strip().upper()
+        if not s:
+            return None
         if s in {"EMT", "RGS", "PVC", "FMC"}:
             return s
-        return "EMT"
+        return None
 
     @field_validator("extra_cable_m", mode="before")
     @classmethod
@@ -240,6 +244,7 @@ class CableRoutedDetail(BaseModel):
     formation: Optional[str] = None
     source_panel: Optional[str] = None
     dest_panel: Optional[str] = None
+    weight_kg_m: Optional[float] = None
     weight_kg_m: float = 0.0
     total_weight_kg: float = 0.0
 
@@ -307,6 +312,7 @@ class CableRoutingResult(BaseModel):
     unrouted_reason: Optional[str] = None
     source_panel: Optional[str] = None
     dest_panel: Optional[str] = None
+    weight_kg_m: Optional[float] = None
 
 
 class CalculationSummary(BaseModel):

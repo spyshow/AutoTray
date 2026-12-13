@@ -182,10 +182,18 @@ export function lookupCatalogCable(rawType: string, catalog: CatalogCableItem[] 
   );
   if (byCode) return byCode;
 
+  // Strip voltage ratings (e.g. "0.6/1kV", "450/750V") so '/' is not parsed as cores x size
+  const searchStr = clean.replace(/\b\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?\s*k?v\b/gi, ' ').trim();
+
+  // Reject multi-pair/quad specs (e.g. 3x4x0.5, 4x2x0.56) unless matched above by code
+  if (/\d+\s*[xX*×]\s*\d+\s*[xX*×]\s*\d+(?:\.\d+)?/.test(searchStr)) {
+    return null;
+  }
+
   // 2. Multi-Core Pattern Extraction: (cores) x (size in mm2)
   // Matches: 4x50, 4 x 50, 4cx50, 4c x 50, 4*50, 4/50, 4x2.5, 2Xx1.5, 4Gx1.5, 12x1.5, 12Gx1.5, etc.
   const multiCoreRegex = /(?:^|[^\d])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)/i;
-  const match = clean.match(multiCoreRegex);
+  const match = searchStr.match(multiCoreRegex);
 
   if (match) {
     const cores = parseInt(match[1], 10);

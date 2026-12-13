@@ -161,9 +161,16 @@ def lookup_catalog_cable(raw_type: str) -> Optional[Dict[str, Any]]:
         if code and code.lower() == lower:
             return item
 
+    # Strip voltage ratings (e.g. "0.6/1kV", "450/750V") so '/' is not parsed as cores x size
+    search_str = re.sub(r"\b\d+(?:\.\d+)?\s*/\s*\d+(?:\.\d+)?\s*k?v\b", " ", clean, flags=re.IGNORECASE).strip()
+
+    # Reject multi-pair/quad specs (e.g. 3x4x0.5, 4x2x0.56) unless matched above by code
+    if re.search(r"\d+\s*[xX*×]\s*\d+\s*[xX*×]\s*\d+(?:\.\d+)?", search_str):
+        return None
+
     # 2. Multi-Core Pattern Extraction: (cores) x (size in mm2)
     # Matches: 4x50, 4 x 50, 4cx50, 4c x 50, 4*50, 4/50, 4x2.5, 2Xx1.5, 4Gx1.5, 12x1.5, etc.
-    multi_core_match = re.search(r"(?:^|[^\d])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)", clean, re.IGNORECASE)
+    multi_core_match = re.search(r"(?:^|[^\d])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)", search_str, re.IGNORECASE)
     if multi_core_match:
         try:
             cores = int(multi_core_match.group(1))

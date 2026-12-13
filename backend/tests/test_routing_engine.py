@@ -871,6 +871,127 @@ def test_multi_tier_bom_fittings_and_supports_multiplication():
     assert b_main.supports_count % 2 == 0
 
 
+def test_signal_and_bus_cables_are_sized_on_tray_and_conduit():
+    """Bug #1: signal and bus cables must contribute width, divider, and conduit sizing."""
+    params = CalculationParameters(spare_margin_pct=0.0, add_metallic_divider=True, divider_width_mm=15.0)
+    branches = [
+        Branch(branch_id="BR_TRAY", node_from="A", node_to="B", level="Level 1", raceway_type="tray", length_m=10.0),
+        Branch(branch_id="BR_CDT", node_from="B", node_to="C", level="Level 1", raceway_type="conduit", conduit_type="EMT", length_m=5.0),
+    ]
+    cables = [
+        Cable(cable_tag="C_PWR", source_node="A", dest_node="B", cable_type="Power", od_mm=20.0, count=1, category="power"),
+        Cable(cable_tag="C_SIG", source_node="A", dest_node="C", cable_type="Signal", od_mm=12.0, count=6, category="signal"),
+        Cable(cable_tag="C_BUS", source_node="A", dest_node="C", cable_type="Bus", od_mm=10.0, count=4, category="bus"),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+
+    b_tray = next(b for b in resp.branches if b.branch_id == "BR_TRAY")
+    assert b_tray.control_cables_count == 6
+    assert b_tray.data_cables_count == 4
+    assert b_tray.control_width_mm > 0.0
+    assert b_tray.data_width_mm > 0.0
+    assert b_tray.barrier_width_mm == 15.0
+    assert b_tray.calculated_width_mm > 55.0
+
+    b_cdt = next(b for b in resp.branches if b.branch_id == "BR_CDT")
+    assert len(b_cdt.conduits) >= 2
+    assert b_cdt.conduit_summary
+    assert b_cdt.fill_ratio_pct > 0.0
+    assert resp.bom is not None and len(resp.bom.conduits) >= 1
+
+
+def test_case_differing_node_names_do_not_crash_and_merge_fittings():
+    """Bug #2: Case-differing node names (JB_1 vs jb_1) must not crash G.degree or split fittings."""
+    from app.models import NodeFittingConfig
+    params = CalculationParameters(spare_margin_pct=0.0)
+    branches = [
+        Branch(branch_id="BR_1", node_from="MCC_1", node_to="JB_1", level="Level 1", length_m=10.0),
+        Branch(branch_id="BR_2", node_from="jb_1", node_to="MTR_1", level="Level 1", length_m=10.0),
+    ]
+    cables = [
+        Cable(cable_tag="C1", source_node="MCC_1", dest_node="MTR_1", cable_type="power", od_mm=20.0, count=1)
+    ]
+    node_fittings = {
+        "jb_1": NodeFittingConfig(node_id="jb_1", include_cover=True)
+    }
+    resp = solve_routing_and_sizing(params, branches, cables, node_fittings=node_fittings)
+    assert resp.summary.total_cables_routed == 1
+    jb_nodes = [n for n in resp.nodes if n.node_id.upper() == "JB_1"]
+    assert len(jb_nodes) == 1
+    assert jb_nodes[0].detected_fitting_type == "horizontal_elbow_90"
+    assert jb_nodes[0].include_cover is True
+
+
+def test_conduit_branch_inherits_default_conduit_type_when_omitted():
+    """Bug #11: Branch with conduit_type=None must inherit parameters.default_conduit_type."""
+    params = CalculationParameters(default_conduit_type="FMC")
+    branches = [
+        Branch(branch_id="CDT_DEF", node_from="A", node_to="B", raceway_type="conduit", conduit_type=None, length_m=6.0)
+    ]
+    cables = [
+        Cable(cable_tag="C1", source_node="A", dest_node="B", cable_type="power", od_mm=12.0, count=1)
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+    b_res = resp.branches[0]
+    assert b_res.conduit_type == "FMC"
+    assert b_res.recommended_support_span_m == 1.5
+    assert "FMC" in (b_res.conduit_summary or "")
+
+
+def test_custom_od_matching_does_not_hijack_substrings_or_empty_types():
+    """Bug #20: custom_od_by_type must not hijack '12x1.5' with '2x1.5' or '4x50' with '4x5'."""
+    from app.routing_engine import get_effective_cable_od
+    params = CalculationParameters(
+        default_global_od_mm=15.0,
+        custom_od_by_type={"2x1.5": 9.0, "4x5": 12.0, "PROFINET": 7.5},
+    )
+    od_12x15 = get_effective_cable_od(Cable(cable_tag="C1", source_node="A", dest_node="B", cable_type="12x1.5"), params)
+    od_4x50 = get_effective_cable_od(Cable(cable_tag="C2", source_node="A", dest_node="B", cable_type="4x50"), params)
+    od_mm = get_effective_cable_od(Cable(cable_tag="C3", source_node="A", dest_node="B", cable_type="mm"), params)
+    assert od_12x15 == 14.8
+    assert od_4x50 == 32.1
+    assert od_mm == 15.0
+
+
+def test_category_classification_parity_voltage_and_multicore():
+    """Bug #21: Voltage ratings and >7 cores must classify consistently as control."""
+    params = CalculationParameters(spare_margin_pct=0.0)
+    branches = [
+        Branch(branch_id="B_V", node_from="A", node_to="B", length_m=10.0),
+        Branch(branch_id="B_MC", node_from="B", node_to="C", length_m=10.0),
+    ]
+    cables = [
+        Cable(cable_tag="C_V", source_node="A", dest_node="B", cable_type="300/500V Control", od_mm=10.0, count=2),
+        Cable(cable_tag="C_MC", source_node="B", dest_node="C", cable_type="12x2.5", od_mm=16.0, count=2),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+    b_v = next(b for b in resp.branches if b.branch_id == "B_V")
+    b_mc = next(b for b in resp.branches if b.branch_id == "B_MC")
+    assert b_v.control_cables_count == 2 and b_v.power_cables_count == 0
+    assert b_mc.control_cables_count == 2 and b_mc.power_cables_count == 0
+
+
+def test_bom_total_cable_weight_honors_explicit_weight_and_category():
+    """Bug #22: BOM total_cable_weight_kg must use explicit weight_kg_m and cable category."""
+    params = CalculationParameters()
+    branches = [Branch(branch_id="B1", node_from="A", node_to="B", length_m=10.0)]
+    cables = [
+        Cable(cable_tag="C_WT", source_node="A", dest_node="B", cable_type="Custom Heavy", od_mm=20.0, count=1, weight_kg_m=5.0),
+    ]
+    resp = solve_routing_and_sizing(params, branches, cables)
+    assert resp.branches[0].cable_load_kg_m == 5.0
+    assert resp.bom.total_cable_weight_kg == 50.0
+
+
+def test_catalog_lookup_strips_voltage_and_skips_multi_quad():
+    """Bug #24: Voltage prefix must not break 4x50 lookup; multi-quad 3x4x0.5 must not match 3x4."""
+    from app.cable_catalog import lookup_catalog_cable_od
+    assert lookup_catalog_cable_od("0.6/1kV 4x50") == 32.1
+    assert lookup_catalog_cable_od("450/750V 1x16") == 9.2
+    assert lookup_catalog_cable_od("3x4x0.5") is None
+
+
+
 
 
 

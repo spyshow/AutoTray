@@ -306,10 +306,23 @@ def get_effective_cable_od(cable: Cable, parameters: CalculationParameters) -> f
     c_type_clean = re.sub(r"\s*(?:mm²|mm2|sqmm|\bmm\b)\s*$", "", c_type_lower, flags=re.IGNORECASE).strip()
 
     if parameters.custom_od_by_type:
+        # Pass 1: exact match (unit-stripped or raw lowercase)
         for k, v in parameters.custom_od_by_type.items():
             k_lower = k.strip().lower()
             k_clean = re.sub(r"\s*(?:mm²|mm2|sqmm|\bmm\b)\s*$", "", k_lower, flags=re.IGNORECASE).strip()
-            if (k_clean == c_type_clean or k_lower == c_type_lower or k_clean in c_type_clean or c_type_clean in k_clean) and v > 0:
+            if not k_clean or not c_type_clean or v <= 0:
+                continue
+            if k_clean == c_type_clean or k_lower == c_type_lower:
+                return float(v)
+        # Pass 2: bounded token match for non-numeric-spec custom names (e.g. "PROFINET" in "PROFINET CAT6")
+        for k, v in parameters.custom_od_by_type.items():
+            k_lower = k.strip().lower()
+            k_clean = re.sub(r"\s*(?:mm²|mm2|sqmm|\bmm\b)\s*$", "", k_lower, flags=re.IGNORECASE).strip()
+            if not k_clean or not c_type_clean or v <= 0:
+                continue
+            if re.search(r"\d+\s*[xXgG*×/]\s*\d+", k_clean):
+                continue
+            if re.search(rf"(?<![\da-z.]){re.escape(k_clean)}(?![\da-z.])", c_type_clean):
                 return float(v)
 
     # Technical handbook catalog lookup (e.g. 4x50 -> 32.1, 4x240 -> 70.2, 3x16 -> 18.4)
@@ -485,11 +498,22 @@ def calculate_network_node_fittings(
     sizing_map = {r.branch_id: r for r in (branch_results or [])}
     node_branches_map: Dict[str, List[ConnectedBranchInfo]] = {}
     node_levels_map: Dict[str, Set[str]] = {}
+    canonical_nodes: Dict[str, str] = {}
+    user_configs_by_upper: Dict[str, NodeFittingConfig] = {
+        k.strip().upper(): v for k, v in (user_configs or {}).items()
+    }
+
+    def get_canon(node_str: str) -> str:
+        s = (node_str or "").strip()
+        key = s.upper()
+        if key not in canonical_nodes:
+            canonical_nodes[key] = s
+        return canonical_nodes[key]
 
     tray_branches = [b for b in branches if (getattr(b, "raceway_type", "tray") or "tray") != "conduit"]
     for b in tray_branches:
-        f = (b.node_from or "").strip()
-        t = (b.node_to or "").strip()
+        f = get_canon(b.node_from or "")
+        t = get_canon(b.node_to or "")
         res = sizing_map.get(b.branch_id)
         width = res.recommended_commercial_width_mm if res else 100
         height = b.tray_height_mm or default_tray_height_mm or 60.0
@@ -519,7 +543,7 @@ def calculate_network_node_fittings(
         levels = sorted(list(node_levels_map.get(node_id, {"Level 1"})))
         level_display = " / ".join(levels)
         detected_type = detect_default_fitting_type(connected)
-        user_cfg = user_configs.get(node_id) if user_configs else None
+        user_cfg = user_configs_by_upper.get(node_id.upper())
         selected_type = user_cfg.fitting_type if (user_cfg and user_cfg.fitting_type) else detected_type
         user_override = bool(user_cfg and user_cfg.user_override and user_cfg.fitting_type)
 
@@ -640,12 +664,16 @@ def solve_routing_and_sizing(
 
     # Map each branch_id to list of routed cables passing through it
     branch_routed_cables: Dict[str, List[Cable]] = {b.branch_id: [] for b in branches}
+    node_fittings_by_upper: Dict[str, NodeFittingConfig] = {
+        k.strip().upper(): v for k, v in (node_fittings or {}).items()
+    }
 
     total_routed_cable_length = 0.0
 
     # 2. Cable Routing (Dijkstra Shortest Path)
     for c in cables:
         eff_od = get_effective_cable_od(c, parameters)
+        c_wt_m = resolve_cable_weight_kg_m(c, eff_od)
         s_raw = c.source_node.strip()
         d_raw = c.dest_node.strip()
         s_node = canonical_nodes.get(s_raw.upper(), s_raw)
@@ -712,6 +740,7 @@ def solve_routing_and_sizing(
                         total_length_m=round(local_cable_len, 2),
                         source_panel=c.source_panel,
                         dest_panel=c.dest_panel,
+                        weight_kg_m=round(c_wt_m, 3),
                     )
                 )
             else:
@@ -732,6 +761,7 @@ def solve_routing_and_sizing(
                         unrouted_reason=f"Local panel wiring inside {s_node} (no external tray required)",
                         source_panel=c.source_panel,
                         dest_panel=c.dest_panel,
+                        weight_kg_m=round(c_wt_m, 3),
                     )
                 )
             continue
@@ -772,6 +802,7 @@ def solve_routing_and_sizing(
                     total_length_m=round(cable_len, 2),
                     source_panel=c.source_panel,
                     dest_panel=c.dest_panel,
+                    weight_kg_m=round(c_wt_m, 3),
                 )
             )
         except nx.NetworkXNoPath:
@@ -831,43 +862,75 @@ def solve_routing_and_sizing(
                 if cat_lower in ["power", "control", "signal", "data", "bus"]:
                     return cat_lower
             s = c.cable_type.strip().lower().replace(",", ".")
-            if any(k in s for k in ["data", "bus", "eth", "net", "cat", "fiber", "prof", "modbus", "fieldbus"]):
-                return "data"
-            if any(k in s for k in ["pwr", "power", "feeder", "motor", "mv", "lv", "400v", "1kv", "volt", "high voltage"]):
-                return "power"
-            import re
+            if not s:
+                return "control"
+
+            # 1. Multi-pair / group cable check (e.g. "4x2 0.56mm²", "4x2x0.56", "2x2x0.75")
             m_pair = re.search(r"(\d+)\s*[xX*×]\s*(\d+)\s*(?:[xX*×Gg]+|\s+)\s*([\d\.]+)", s)
             if m_pair:
                 try:
+                    groups = int(m_pair.group(1))
+                    wires_per_group = int(m_pair.group(2))
+                    total_wires = groups * wires_per_group
                     pair_size = float(m_pair.group(3))
+                    if pair_size <= 1.5 or total_wires > 7:
+                        return "control"
                     if pair_size > 1.5:
                         return "power"
-                    return "data"
                 except (ValueError, TypeError):
                     pass
-            m_core = re.search(r"(?:^|[^\d])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)", s, re.IGNORECASE)
+                return "control"
+
+            # 2. Multi-conductor pattern (ignore voltage ratings via negative lookahead)
+            m_core = re.search(
+                r"(?:^|[^\d.])(\d+)\s*(?:c|core|cores)?\s*(?:[gG]\s*[xX*×]?|[xX*×]{1,2}|[\*×\/])\s*(\d+(?:\.\d+)?)(?!\s*(?:kv|v|hz|ma|a)\b)",
+                s,
+                re.IGNORECASE,
+            )
             if m_core:
                 try:
+                    wires = int(m_core.group(1))
                     size = float(m_core.group(2))
+                    if size <= 1.5 or wires > 7:
+                        return "control"
                     if size > 1.5:
                         return "power"
-                    return "control"
                 except (ValueError, TypeError):
                     pass
-            m_area = re.search(r"(?:^|[^\d])(\d+(?:\.\d+)?)\s*(?:mm2|sqmm|mm²|\bmm\b)", s, re.IGNORECASE)
+                return "control"
+
+            # 3. Single core area or bare numeric size
+            m_area = re.search(r"(?:^|[^\d.])(\d+(?:\.\d+)?)\s*(?:mm2|sqmm|mm²|\bmm\b)", s, re.IGNORECASE) or re.match(r"^\s*(\d+(?:\.\d+)?)\s*$", s)
             if m_area:
                 try:
                     size = float(m_area.group(1))
+                    if size <= 1.5:
+                        return "control"
                     if size > 1.5:
                         return "power"
-                    return "control"
                 except (ValueError, TypeError):
                     pass
+
+            # 4. Wire/core count only
+            m_wires = re.search(r"(?:^|[^\d])(\d+)\s*(?:c|core|cores|wire|wires)\b", s, re.IGNORECASE)
+            if m_wires:
+                try:
+                    if int(m_wires.group(1)) > 7:
+                        return "control"
+                except (ValueError, TypeError):
+                    pass
+
+            # 5. Explicit Data / Bus / Communication keywords
+            if any(k in s for k in ["data", "bus", "eth", "net", "cat", "fiber", "prof", "modbus", "fieldbus"]):
+                return "data"
+            # 6. Explicit Power keywords
+            if any(k in s for k in ["pwr", "power", "feeder", "motor", "mv", "lv", "400v", "1kv", "volt", "high voltage"]):
+                return "power"
             return "control"
 
         pwr_cables = [c for c in routed_c_list if get_category(c) == "power"]
-        ctrl_cables = [c for c in routed_c_list if get_category(c) == "control"]
-        data_cables = [c for c in routed_c_list if get_category(c) == "data"]
+        ctrl_cables = [c for c in routed_c_list if get_category(c) in ("control", "signal")]
+        data_cables = [c for c in routed_c_list if get_category(c) in ("data", "bus")]
 
         total_cable_items = sum(c.count for c in routed_c_list)
         pwr_count = sum(c.count for c in pwr_cables)
@@ -1125,9 +1188,12 @@ def solve_routing_and_sizing(
 
         safety_margin = getattr(parameters, "structural_safety_margin_pct", 15.0) / 100.0
         sheet_thk = getattr(parameters, "tray_sheet_thickness_mm", 1.5)
-        has_cover = bool(node_fittings and any(
-            (nf.include_cover for nid, nf in node_fittings.items() if nid in (b.node_from, b.node_to))
-        ))
+        u_canon = get_canonical(b.node_from)
+        v_canon = get_canonical(b.node_to)
+        has_cover = bool(
+            (u_canon.upper() in node_fittings_by_upper and node_fittings_by_upper[u_canon.upper()].include_cover)
+            or (v_canon.upper() in node_fittings_by_upper and node_fittings_by_upper[v_canon.upper()].include_cover)
+        )
         single_tray_dead_load = calculate_tray_dead_load_kg_m(rec_width, tray_h, sheet_thk, has_cover)
         tray_dead_load = round(single_tray_dead_load * tray_tiers, 2)
         cable_load_per_tier = cable_load_kg_m / float(tray_tiers)
@@ -1135,7 +1201,9 @@ def solve_routing_and_sizing(
         total_design_load = round((cable_load_kg_m * (1.0 + safety_margin)) + tray_dead_load, 2)
 
         span_m, allowable_swl, load_util = calculate_optimal_support_span(per_tier_design_load, tray_h)
-        near_fittings = (1 if G.degree(b.node_from) >= 2 else 0) + (1 if G.degree(b.node_to) >= 2 else 0)
+        u_deg = G.degree(u_canon) if u_canon in G else 0
+        v_deg = G.degree(v_canon) if v_canon in G else 0
+        near_fittings = (1 if u_deg >= 2 else 0) + (1 if v_deg >= 2 else 0)
         near_fitting_allowance = 1 if near_fittings > 0 else 0
         supp_count = calculate_branch_supports_count(b.length_m, span_m, near_fitting_allowance) * tray_tiers
         m_type = b.mounting_type or getattr(parameters, "default_mounting_type", "ceiling_trapeze") or "ceiling_trapeze"
@@ -1497,7 +1565,14 @@ def generate_bill_of_materials(
         for _, data in sorted(reducer_groups.items(), key=lambda x: (-x[0][0], -x[0][1]))
     ]
 
-    total_cable_weight_kg = round(sum(resolve_cable_weight_kg_m(c, c.od_mm) * c.total_length_m * c.count for c in cables if c.status == "ROUTED"), 2)
+    total_cable_weight_kg = round(
+        sum(
+            (c.weight_kg_m if (getattr(c, "weight_kg_m", None) is not None and c.weight_kg_m > 0) else resolve_cable_weight_kg_m(c, c.od_mm))
+            * c.total_length_m * c.count
+            for c in cables if c.status == "ROUTED"
+        ),
+        2,
+    )
     total_tray_weight_kg = round(sum(b.tray_dead_load_kg_m * b.length_m for b in tray_branches), 2)
     total_installation_weight_kg = round(total_cable_weight_kg + total_tray_weight_kg, 2)
     total_supports_count = sum(b.supports_count for b in tray_branches)

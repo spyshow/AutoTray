@@ -214,6 +214,7 @@ export interface CableRoutingResult {
   unrouted_reason?: string | null;
   source_panel?: string;
   dest_panel?: string;
+  weight_kg_m?: number;
 }
 
 export interface CalculationSummary {

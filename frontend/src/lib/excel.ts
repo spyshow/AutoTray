@@ -215,6 +215,40 @@ export function stripCableSpecUnits(rawSpec: string): string {
     .trim();
 }
 
+export function matchCustomOdRule(
+  rawType: string,
+  customRules?: Record<string, number>
+): number | undefined {
+  if (!customRules) return undefined;
+  const lowerRaw = String(rawType || '').trim().toLowerCase();
+  const rawClean = stripCableSpecUnits(lowerRaw);
+  if (!rawClean) return undefined;
+
+  // Pass 1: Exact match (unit-stripped or raw lowercase)
+  for (const [k, v] of Object.entries(customRules)) {
+    const kLower = k.toLowerCase().trim();
+    const kClean = stripCableSpecUnits(kLower);
+    if (!kClean || !(v > 0)) continue;
+    if (kClean === rawClean || kLower === lowerRaw) {
+      return v;
+    }
+  }
+
+  // Pass 2: Bounded token match for non-numeric-spec custom names
+  for (const [k, v] of Object.entries(customRules)) {
+    const kLower = k.toLowerCase().trim();
+    const kClean = stripCableSpecUnits(kLower);
+    if (!kClean || !(v > 0)) continue;
+    if (/\d+\s*[xXgG*×\/]\s*\d+/.test(kClean)) continue;
+    const escaped = kClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![\\da-z.])${escaped}(?![\\da-z.])`, 'i');
+    if (re.test(rawClean)) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Normalizes industrial and European cable designations:
  * - Decimal commas: "1,5 mm²" -> "1.5", "0,56" -> "0.56"
@@ -500,16 +534,7 @@ export function mapRawDataToCables(
     }
 
     if (od_mm === undefined && defaultOdMap?.custom) {
-      const lowerRaw = rawType.toLowerCase();
-      const rawClean = stripCableSpecUnits(lowerRaw);
-      for (const [k, v] of Object.entries(defaultOdMap.custom)) {
-        const kLower = k.toLowerCase().trim();
-        const kClean = stripCableSpecUnits(kLower);
-        if ((kClean === rawClean || kLower === lowerRaw || kLower.includes(lowerRaw) || lowerRaw.includes(kLower)) && v > 0) {
-          od_mm = v;
-          break;
-        }
-      }
+      od_mm = matchCustomOdRule(rawType, defaultOdMap.custom);
     }
 
     if (od_mm === undefined) {

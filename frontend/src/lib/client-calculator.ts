@@ -20,7 +20,7 @@ import {
   NodeFittingConfig,
 } from './types';
 import { lookupCatalogCableOd } from './cable-catalog';
-import { stripCableSpecUnits, guessCableCategory } from './excel';
+import { matchCustomOdRule, guessCableCategory } from './excel';
 import { calculateNetworkNodeFittings, generateFittingsAndReducersBom } from './fittings-engine';
 import {
   resolveCableWeightKgM,
@@ -201,16 +201,9 @@ export function getEffectiveCableOd(cable: Cable, params: CalculationParameters)
 
   const rawType = String(cable.cable_type || '').trim();
   const lower = rawType.toLowerCase();
-  const cleanLower = stripCableSpecUnits(lower);
-
-  if (params.custom_od_by_type) {
-    for (const [k, v] of Object.entries(params.custom_od_by_type)) {
-      const kLower = k.trim().toLowerCase();
-      const kClean = stripCableSpecUnits(kLower);
-      if ((kClean === cleanLower || kLower === lower || kClean.includes(cleanLower) || cleanLower.includes(kClean)) && v > 0) {
-        return v;
-      }
-    }
+  const customMatch = matchCustomOdRule(rawType, params.custom_od_by_type);
+  if (customMatch !== undefined) {
+    return customMatch;
   }
 
   // Manufacturer technical handbook catalog lookup (e.g. 4x50 -> 32.1, 4x240 -> 70.2, 3x16 -> 18.4)
@@ -392,6 +385,13 @@ export function solveRoutingAndSizingClient(
   const branchRoutedCables = new Map<string, Cable[]>();
   branches.forEach(b => branchRoutedCables.set(b.branch_id, []));
 
+  const nodeConfigsByUpper = new Map<string, NodeFittingConfig>();
+  if (nodeConfigs) {
+    Object.entries(nodeConfigs).forEach(([k, v]) => {
+      nodeConfigsByUpper.set(k.trim().toUpperCase(), v);
+    });
+  }
+
   const missingNodes = new Set<string>();
   const unroutedCables: string[] = [];
   const cableRoutingResults: CableRoutingResult[] = [];
@@ -460,6 +460,7 @@ export function solveRoutingAndSizingClient(
   // Route each cable
   cables.forEach(c => {
     const effOd = getEffectiveCableOd(c, parameters);
+    const cWtM = Number(resolveCableWeightKgM(c, effOd).toFixed(3));
     const sRaw = c.source_node.trim();
     const dRaw = c.dest_node.trim();
     const src = canonicalNodes.get(sRaw.toUpperCase()) || sRaw;
@@ -523,6 +524,7 @@ export function solveRoutingAndSizingClient(
           total_length_m: Math.round(localLen * 100) / 100,
           source_panel: c.source_panel,
           dest_panel: c.dest_panel,
+          weight_kg_m: cWtM,
         });
       } else {
         // Internal panel wiring (Source & Destination are identical)
@@ -541,6 +543,7 @@ export function solveRoutingAndSizingClient(
           unrouted_reason: `Local panel wiring inside ${src} (no external tray required)`,
           source_panel: c.source_panel,
           dest_panel: c.dest_panel,
+          weight_kg_m: cWtM,
         });
       }
       return;
@@ -585,6 +588,7 @@ export function solveRoutingAndSizingClient(
       total_length_m: Number(route.length.toFixed(2)),
       source_panel: c.source_panel,
       dest_panel: c.dest_panel,
+      weight_kg_m: cWtM,
     });
   });
 
@@ -600,13 +604,24 @@ export function solveRoutingAndSizingClient(
     if (trayH <= 0) trayH = 60.0;
 
     const getCategory = (c: Cable): string => {
-      if (c.category) return c.category.toLowerCase();
+      if (c.category) {
+        const catLower = String(c.category).trim().toLowerCase();
+        if (['power', 'control', 'signal', 'data', 'bus'].includes(catLower)) {
+          return catLower;
+        }
+      }
       return guessCableCategory(c.cable_type);
     };
 
     const pwr = routedList.filter(c => getCategory(c) === 'power');
-    const ctrl = routedList.filter(c => getCategory(c) === 'control');
-    const data = routedList.filter(c => getCategory(c) === 'data');
+    const ctrl = routedList.filter(c => {
+      const cat = getCategory(c);
+      return cat === 'control' || cat === 'signal';
+    });
+    const data = routedList.filter(c => {
+      const cat = getCategory(c);
+      return cat === 'data' || cat === 'bus';
+    });
 
     const totalCables = routedList.reduce((sum, c) => sum + c.count, 0);
     const pwrCount = pwr.reduce((sum, c) => sum + c.count, 0);
@@ -659,7 +674,7 @@ export function solveRoutingAndSizingClient(
       const cablesDetail: CableRoutedDetail[] = routedList.map(c => {
         const effOd = getEffectiveCableOd(c, parameters);
         const cArea = (Math.PI * Math.pow(effOd, 2) / 4.0) * c.count;
-        const cWtM = resolveCableWeightKgM(c);
+        const cWtM = resolveCableWeightKgM(c, effOd);
         const cTotWt = Math.round(cWtM * b.length_m * c.count * 100) / 100;
         return {
           cable_tag: c.cable_tag,
@@ -680,7 +695,7 @@ export function solveRoutingAndSizingClient(
       const uniqueCablesRouted = Array.from(new Set(routedList.map(c => c.cable_tag)));
       const cableLoadKgM = b.weight_override_kg_m !== undefined && b.weight_override_kg_m > 0
         ? Number(b.weight_override_kg_m)
-        : Number(routedList.reduce((sum, c) => sum + resolveCableWeightKgM(c) * c.count, 0).toFixed(2));
+        : Number(routedList.reduce((sum, c) => sum + resolveCableWeightKgM(c, getEffectiveCableOd(c, parameters)) * c.count, 0).toFixed(2));
       const safetyMargin = (parameters.structural_safety_margin_pct ?? 15.0) / 100.0;
       const totalDesignLoadKgM = Number((cableLoadKgM * (1.0 + safetyMargin)).toFixed(2));
       const spanM = cType === 'FMC' ? 1.5 : 3.0;
@@ -801,7 +816,7 @@ export function solveRoutingAndSizingClient(
           formationVal = undefined;
         }
       }
-      const cWtM = resolveCableWeightKgM(c);
+      const cWtM = resolveCableWeightKgM(c, effOd);
       const cTotWt = Math.round(cWtM * b.length_m * c.count * 100) / 100;
       return {
         cable_tag: c.cable_tag,
@@ -865,13 +880,16 @@ export function solveRoutingAndSizingClient(
     // Structural Loading & Support Span Calculation
     const cableLoadKgM = b.weight_override_kg_m !== undefined && b.weight_override_kg_m > 0
       ? Number(b.weight_override_kg_m)
-      : Number(routedList.reduce((sum, c) => sum + resolveCableWeightKgM(c) * c.count, 0).toFixed(2));
+      : Number(routedList.reduce((sum, c) => sum + resolveCableWeightKgM(c, getEffectiveCableOd(c, parameters)) * c.count, 0).toFixed(2));
 
     const safetyMargin = (parameters.structural_safety_margin_pct ?? 15.0) / 100.0;
     const sheetThk = parameters.tray_sheet_thickness_mm ?? 1.5;
-    const hasCover = Boolean(nodeConfigs && (
-      nodeConfigs[b.node_from]?.include_cover || nodeConfigs[b.node_to]?.include_cover
-    ));
+    const uCanon = getCanonical(b.node_from);
+    const vCanon = getCanonical(b.node_to);
+    const hasCover = Boolean(
+      nodeConfigsByUpper.get(uCanon.toUpperCase())?.include_cover ||
+      nodeConfigsByUpper.get(vCanon.toUpperCase())?.include_cover
+    );
     const singleTrayDeadLoadKgM = calculateTrayDeadLoadKgM(recWidth, trayH, sheetThk, hasCover);
     const trayDeadLoadKgM = Number((singleTrayDeadLoadKgM * trayTiers).toFixed(2));
     const cableLoadPerTier = cableLoadKgM / trayTiers;
@@ -879,7 +897,7 @@ export function solveRoutingAndSizingClient(
     const totalDesignLoadKgM = Number(((cableLoadKgM * (1.0 + safetyMargin)) + trayDeadLoadKgM).toFixed(2));
 
     const spanRating = calculateOptimalSupportSpan(perTierDesignLoadKgM, trayH);
-    const nearFittingCount = ((adj.get(b.node_from)?.length || 0) >= 2 ? 1 : 0) + ((adj.get(b.node_to)?.length || 0) >= 2 ? 1 : 0);
+    const nearFittingCount = ((adj.get(uCanon)?.length || 0) >= 2 ? 1 : 0) + ((adj.get(vCanon)?.length || 0) >= 2 ? 1 : 0);
     const suppCount = calculateBranchSupportsCount(b.length_m, spanRating.span_m, nearFittingCount > 0 ? 1 : 0) * trayTiers;
     const mType = b.mounting_type || parameters.default_mounting_type || 'ceiling_trapeze';
 
@@ -1207,7 +1225,10 @@ export function generateBillOfMaterialsClient(
   const totalCableWeightKg = Number(
     cables
       .filter(c => c.status === 'ROUTED')
-      .reduce((sum, c) => sum + resolveCableWeightKgM(c) * c.total_length_m * c.count, 0)
+      .reduce((sum, c) => {
+        const wt = c.weight_kg_m && c.weight_kg_m > 0 ? c.weight_kg_m : resolveCableWeightKgM(c, c.od_mm);
+        return sum + wt * c.total_length_m * c.count;
+      }, 0)
       .toFixed(2)
   );
   const totalTrayWeightKg = Number(

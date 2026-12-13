@@ -85,15 +85,30 @@ export function calculateNetworkNodeFittings(
     branchResults.forEach(r => sizingMap.set(r.branch_id, r));
   }
 
-  // Group connected branches by node
+  // Group connected branches by canonical (case-insensitive) node ID
   const nodeBranchesMap = new Map<string, ConnectedBranchInfo[]>();
   const nodeLevelsMap = new Map<string, Set<string>>();
+  const canonicalNodes = new Map<string, string>();
+  const userConfigsByUpper = new Map<string, NodeFittingConfig>();
+  if (userConfigs) {
+    Object.entries(userConfigs).forEach(([k, v]) => {
+      userConfigsByUpper.set(k.trim().toUpperCase(), v);
+    });
+  }
+
+  const getCanonical = (nodeStr?: string): string => {
+    const s = (nodeStr || '').trim();
+    const key = s.toUpperCase();
+    if (!key) return '';
+    if (!canonicalNodes.has(key)) canonicalNodes.set(key, s);
+    return canonicalNodes.get(key)!;
+  };
 
   const trayBranches = branches.filter(b => (b.raceway_type || 'tray') !== 'conduit');
 
   trayBranches.forEach(b => {
-    const from = b.node_from?.trim();
-    const to = b.node_to?.trim();
+    const from = getCanonical(b.node_from);
+    const to = getCanonical(b.node_to);
     const result = sizingMap.get(b.branch_id);
     const width = result?.recommended_commercial_width_mm || 100;
     const height = b.tray_height_mm || defaultTrayHeightMm || 60;
@@ -137,14 +152,14 @@ export function calculateNetworkNodeFittings(
     const levelDisplay = levels.join(' / ');
 
     const detectedType = detectDefaultFittingType(connected);
-    const userCfg = userConfigs ? userConfigs[nodeId] : undefined;
+    const userCfg = userConfigsByUpper.get(nodeId.toUpperCase());
     const selectedType = userCfg?.fitting_type || detectedType;
     const userOverride = Boolean(userCfg?.user_override && userCfg.fitting_type);
 
     // Fitting nominal width adapts to the widest connected branch
-    const maxWidth = connected.reduce((max, b) => Math.max(max, b.width_mm), 100);
-    const maxHeight = connected.reduce((max, b) => Math.max(max, b.height_mm), defaultTrayHeightMm);
-    const maxTiers = connected.reduce((max, b) => Math.max(max, b.tiers ?? 1), 1);
+    const maxWidth = connected.length > 0 ? Math.max(...connected.map(b => b.width_mm)) : 100;
+    const maxHeight = connected.length > 0 ? Math.max(...connected.map(b => b.height_mm)) : defaultTrayHeightMm;
+    const maxTiers = connected.length > 0 ? Math.max(...connected.map(b => b.tiers ?? 1)) : 1;
 
     // Compute port reducers for any branch narrower than maxWidth
     const reducers: Record<string, NodePortReducer> = {};
@@ -166,7 +181,7 @@ export function calculateNetworkNodeFittings(
 
     const is45 = is45DegFitting(selectedType);
     const defaultQty = (is45 ? 2 : 1) * maxTiers;
-    const qtyMultiplier = userCfg?.quantity_multiplier !== undefined ? userCfg.quantity_multiplier : defaultQty;
+    const qtyMultiplier = userCfg?.quantity_multiplier != null ? userCfg.quantity_multiplier : defaultQty;
 
     calculatedNodes.push({
       node_id: nodeId,
@@ -206,7 +221,7 @@ export function generateFittingsAndReducersBom(nodes: CalculatedNodeFitting[]): 
       const fType = node.selected_fitting_type;
       const key = `${fType}_${node.width_mm}_${node.height_mm}`;
       const fName = FITTING_TYPE_NAMES[fType] || fType;
-      const multiplier = node.quantity_multiplier !== undefined ? node.quantity_multiplier : (is45DegFitting(fType) ? 2 : 1);
+      const multiplier = node.quantity_multiplier != null ? node.quantity_multiplier : (is45DegFitting(fType) ? 2 : 1);
 
       if (!fittingGroups.has(key)) {
         fittingGroups.set(key, {

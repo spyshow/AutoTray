@@ -41,13 +41,16 @@ export const LOAD_SPAN_CURVES: Record<number, { span_m: number; allowable_kg_m: 
  * 2. Technical handbook catalog match
  * 3. Empirical copper/sheath density estimation based on outer diameter (OD)
  */
-export function resolveCableWeightKgM(cable: {
-  weight_kg_m?: number;
-  weight_kg_km?: number;
-  cable_type: string;
-  od_mm?: number;
-  category?: string;
-}): number {
+export function resolveCableWeightKgM(
+  cable: {
+    weight_kg_m?: number;
+    weight_kg_km?: number;
+    cable_type: string;
+    od_mm?: number;
+    category?: string;
+  },
+  effOd?: number
+): number {
   // Tier 1: Explicit weight
   if (cable.weight_kg_m !== undefined && cable.weight_kg_m > 0) {
     return Number(cable.weight_kg_m);
@@ -63,7 +66,7 @@ export function resolveCableWeightKgM(cable: {
   }
 
   // Tier 3: Empirical density formula from outer diameter (OD)
-  const od = cable.od_mm && cable.od_mm > 0 ? cable.od_mm : 15.0;
+  const od = effOd && effOd > 0 ? effOd : (cable.od_mm && cable.od_mm > 0 ? cable.od_mm : 15.0);
   const cat = (cable.category || '').toLowerCase();
 
   let densityFactor = 0.0022; // Power default (Cu conductors + PVC/XLPE insulation & sheath)

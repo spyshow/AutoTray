@@ -107,7 +107,7 @@ class BranchModel(Base):
     level = Column(String(64), default="Level 1", nullable=False)
     branch_type = Column(String(32), default="horizontal", nullable=False)
     raceway_type = Column(String(32), default="tray", nullable=False)
-    conduit_type = Column(String(32), default="EMT", nullable=True)
+    conduit_type = Column(String(32), default=None, nullable=True)
     length_m = Column(Float, nullable=False)
     extra_cable_m = Column(Float, default=0.0, nullable=False)
     tray_height_mm = Column(Float, nullable=True)
