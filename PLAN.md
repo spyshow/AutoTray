@@ -1,22 +1,29 @@
-# Implementation Plan: Configurable Max Tray Width (Default 600 mm) & Automatic Balanced Multi-Tier Tray Splitting
+# Implementation Plan: Audit Critical & High Bug Fixes via TDD (#1–#42)
 
 ## Goal
-Add configurable `max_tray_width_mm` (defaulting to `600` mm, selectable from `300` to `700` mm in Settings) and automatic balanced multi-tier tray splitting when a branch's `calculated_width_mm` exceeds the active maximum single tray width (`tray_tiers = ceil(calculated_width / max_std_width)`, `rec_width = smallest allowed commercial width >= calculated_width / tray_tiers`), while scaling structural loads, supports, couplers, BOM tray lengths/sections, node fittings, and port reducers, and updating UI/Excel labels.
+Resolve all verified Critical and High audit findings (#1–#42 across calculation parity, backend DB/API/Excel export, frontend state/tables/Excel import, and floor plan/geometry) on branch `fix/audit-critical-high-tdd` using strict Red → Green → Refactor TDD.
 
 ## Steps & Proof
 
-1. **Backend Models, DB Schema, Migration & CRUD (`backend/app/`)**
-   - `models.py`: Add `max_tray_width_mm` (`600`) to `CalculationParameters`; add `tray_tiers` to `BranchSizingResult`, `tiers` to `ConnectedBranchInfo` and `CalculatedNodeFitting`, and `quantity` to `NodePortReducer`.
-   - `db_models.py` & `database.py`: Add `max_tray_width_mm` column on `ProjectParametersModel` and `ALTER TABLE` SQLite migration.
-   - `crud.py`: Persist and serialize `max_tray_width_mm`.
-   - **Proof**: Unit test in `backend/tests/test_database_crud.py` creating, reading, and updating `max_tray_width_mm`.
+1. **[DONE] Phase 0: Branch Setup & Baseline Commit (`92623b0`)**
+   - Created `fix/audit-critical-high-tdd` and committed existing conduit/max-tray-width changes (33 files, excluding `.agents/`, `.antigravity/`, `ROADMAP.md`, `docs/`, `*.db`).
 
-2. **Backend Routing Engine, Structural Scaling, Fittings, BOM & Excel Export (`backend/app/`)**
-   - `routing_engine.py`: Implement configurable `max_tray_width_mm` filtering on `STANDARD_COMMERCIAL_WIDTHS`, balanced multi-tier split calculation (`tray_tiers`, `rec_width`, `fill_ratio_pct`, `OVERFILL_SPLIT_TIER`), per-tier structural load span evaluation and scaled `tray_dead_load_kg_m` / `supports_count`, conduit `tray_tiers=0`, `tray_tiers` multiplication in `calculate_network_node_fittings` and `generate_bill_of_materials`, and `summary.total_tray_length_m = bom.total_tray_length_m`.
-   - `excel_exporter.py`: Fix `Overfilled Branches (>900mm)` label to `Multi-Tier Split Branches` and format multi-tier tray sizes as `{tiers} × {width} mm`.
-   - **Proof**: Unit tests in `backend/tests/test_routing_engine.py` and `backend/tests/test_excel_exporter.py` executed via `pytest`.
+2. **[DONE] Phase 1: Calculation, Structural, Fittings & Catalog Parity (`827835b` — #1, #2, #3, #11, #20, #21, #22, #23, #24)**
+   - **RED → GREEN**: Added TDD tests in `backend/tests/test_routing_engine.py` and `frontend/src/tests/tdd-phase1-calc.test.mjs`; fixed `signal`/`bus` bucket mapping, case-insensitive node canonicalization across `G.degree` & fittings, frontend 100mm/null-multiplier fitting bugs, `Branch.conduit_type = None` inheritance, safe `custom_od_by_type` matching, category auto-classification parity, `weight_kg_m` propagation & BOM weight, and catalog regex voltage/quad parsing.
 
-3. **Frontend Types, Client Calculator, Fittings Engine & UI (`frontend/src/`)**
-   - `types.ts`, `sample-data.ts`, `client-calculator.ts`, `fittings-engine.ts`: Mirror `max_tray_width_mm` (default `600`), balanced multi-tier splitting, structural scaling, BOM scaling, and fittings/reducers scaling.
-   - `defaults-settings-tab.tsx`, `results-table.tsx`, `kpi-cards.tsx`, `network-graph-view.tsx`, `nodes-fittings-tab.tsx`: Add Maximum Single Tray Width selector, dim widths above max in reference card, render multi-tier badges/sizes (`2 × 450 mm`, `2-Tier Split`), and replace stale `> 900mm` / `700mm` text.
-   - **Proof**: Unit tests in `frontend/src/tests/` executed via `npm test` and production build via `npm run build`.
+3. **[DONE] Phase 2: Backend DB, Migrations, API, Excel Exporter & Env (`6691b7a` — #10, #12–#19)**
+   - **RED → GREEN**: Added TDD tests in `backend/tests/test_database_crud.py`, `test_api.py`, and `test_excel_exporter.py`; fixed `DATABASE_URL` anchoring & `.env` loading, `PRAGMA foreign_keys=ON`, `init_and_migrate_db()` dialect guard/logging, `structural_safety_margin_pct=0.0`, `Branch.badge_offset` persistence, Alembic `c58966ac67f5` migration + DB stamp, empty lists on `/calculate-sizing`, CORS & `__main__`, and Excel formula sanitization + `Data Width (mm)` column.
+
+4. **[DONE] Phase 3: Frontend State, Storage, Excel Import, Tooling & UI (`97dacd9` — #6, #7, #25–#32)**
+   - **RED → GREEN**: Added TDD tests in `frontend/src/tests/tdd-phase3-frontend.test.mjs`; fixed `npm run lint`, `MissingSpecOdModal` explicit OD protection, `page.tsx` & `project-storage.ts` autosave/switch/calc races & offline cache, `DefaultsSettingsTab` pagination & batch rules, `NodesFittingsTab` multi-tier multiplier, `MappingModal` scope/reset/columns/preview, `BranchesTable`/`CablesTable` validation/row IDs/bulk delete/category sync, `excel.ts` decimal commas & parallel-run count, and conduit/structural UI labels.
+
+5. **[DONE] Phase 4: Floor Plan & Geometry Fixes (`7b7bc94` — #4, #5, #8, #9, #33–#42)**
+   - **RED → GREEN**: Added TDD tests in `frontend/src/tests/plan-math.test.mjs` (#33) and `frontend/src/tests/tdd-phase4-floorplan.test.mjs` (#8, #9, #41, #42); fixed polyline midpoint normal divisor (`segmentLen`), atomic `renamePlanBlobsBatch`, `handleUpdateFromFloorPlan` cable/fitting cascade & project key reset, `EditNodeModal` synchronous extra-cable & re-render resets, cross-level riser display, calibration modal/state, level-switch tracing reset, PDF.js worker/page/loadingTask cleanup, keyboard shortcut guards, `LevelDrawer` unplaced node ID, `PdfPagePickerModal` sync/cancellation, same-level drop candidate filtering, negative/order-aware riser elevation (`computeRiserTargetElevation`), and conduit badge width/`traceConduitType` sync.
+
+6. **[DONE] Phase 5: Full Verification, Push & PR**
+   - `backend`: `.\.venv\Scripts\python.exe -m pytest -v` → **70 passed**
+   - `backend`: `.\.venv\Scripts\python.exe -m alembic current` → **`c58966ac67f5 (head)`**
+   - `frontend`: `npm test` → **177 passed, 0 failed**
+   - `frontend`: `npx tsc --noEmit` → **0 errors**
+   - `frontend`: `npm run lint` → **0 errors**
+   - `frontend`: `npm run build` → **Next.js 16.3.8 production build succeeded**
