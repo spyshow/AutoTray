@@ -407,7 +407,7 @@ function computeBranchBadgeLayoutInternal(
   forceCallout: boolean = false
 ): BranchBadgeLayout {
   const allPoints = waypoints && waypoints.length > 0 ? [posA, ...waypoints, posB] : [posA, posB];
-  const { point: midPt, dx, dy, totalLen } = getPolylineMidpoint(allPoints);
+  const { point: midPt, dx, dy, segmentLen, totalLen } = getPolylineMidpoint(allPoints);
   const midX = midPt.x;
   const midY = midPt.y;
   const branchLen = totalLen;
@@ -483,10 +483,10 @@ function computeBranchBadgeLayoutInternal(
     };
   }
 
-  // Calculate unit tangent and normal vectors for horizontal short branches
-  const len = branchLen;
-  const tx = dx / len;
-  const ty = dy / len;
+  // Calculate unit tangent and normal vectors along the midpoint segment (avoiding polyline distortion)
+  const segLen = segmentLen > 0 ? segmentLen : Math.hypot(dx, dy) || branchLen;
+  const tx = dx / segLen;
+  const ty = dy / segLen;
 
   // Two candidate normals perpendicular to the branch
   const n1 = { x: -ty, y: tx };
@@ -1455,6 +1455,80 @@ export function resolveNodeLabelOffset(
     x: Math.round(labelOffset.x) || 0,
     y: Math.round(labelOffset.y) || 0,
   };
+}
+
+/**
+ * Resolves the two canvas endpoints of a branch for rendering on `activeLevel`.
+ * Cross-level vertical risers have endpoints on different levels; when viewed on one of those
+ * levels, anchor both endpoints at the active level node so the riser marker & badge render there.
+ */
+export function resolveLevelBranchEndpoints<T extends Point & { level: string }>(
+  posA: T,
+  posB: T,
+  activeLevel: string
+): { posA: T; posB: T; isVerticalAnchor: boolean } {
+  if (posA.level !== posB.level) {
+    const anchor = posA.level === activeLevel ? posA : posB;
+    return { posA: anchor, posB: anchor, isVerticalAnchor: true };
+  }
+  return { posA, posB, isVerticalAnchor: false };
+}
+
+export interface ComputeRiserTargetElevationOpts {
+  isSameLevel: boolean;
+  dropDirection: 'up' | 'down';
+  sourceElev: number;
+  height: number;
+  targetLevelDefaultElev?: number;
+  activeLevelOrderIdx?: number;
+  targetLevelOrderIdx?: number;
+}
+
+/**
+ * Computes target elevation (m) for same-level equipment drops (supporting negative basement depths)
+ * and cross-level vertical risers (honoring level default elevation and level stack order).
+ */
+export function computeRiserTargetElevation(opts: ComputeRiserTargetElevationOpts): number {
+  const {
+    isSameLevel,
+    dropDirection,
+    sourceElev,
+    height,
+    targetLevelDefaultElev,
+    activeLevelOrderIdx,
+    targetLevelOrderIdx,
+  } = opts;
+
+  if (isSameLevel) {
+    const raw = dropDirection === 'down' ? sourceElev - height : sourceElev + height;
+    return Math.round(raw * 100) / 100;
+  }
+
+  if (targetLevelDefaultElev !== undefined && !Number.isNaN(targetLevelDefaultElev)) {
+    return targetLevelDefaultElev;
+  }
+
+  const goingDown =
+    activeLevelOrderIdx !== undefined &&
+    targetLevelOrderIdx !== undefined &&
+    activeLevelOrderIdx >= 0 &&
+    targetLevelOrderIdx >= 0 &&
+    targetLevelOrderIdx < activeLevelOrderIdx;
+
+  const raw = goingDown ? sourceElev - height : sourceElev + height;
+  return Math.round(raw * 100) / 100;
+}
+
+export function formatBranchBadgeText(
+  shortName: string,
+  lenStr: string,
+  isConduit: boolean
+): string {
+  return `${shortName} · ${lenStr}${isConduit ? ' [C]' : ''}`;
+}
+
+export function estimateBranchBadgeWidth(fullLabel: string): number {
+  return Math.max(48, Math.round(fullLabel.length * 5.2 + 12));
 }
 
 

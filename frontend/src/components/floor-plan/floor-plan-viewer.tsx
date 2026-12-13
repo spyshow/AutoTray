@@ -30,12 +30,16 @@ import {
   getOrderedLevels,
   applyLevelOrderAndRenames,
   ManagedLevelItem,
+  resolveLevelBranchEndpoints,
+  formatBranchBadgeText,
+  estimateBranchBadgeWidth,
 } from '@/lib/plan-math';
 import {
   savePlanBlob,
   getPlanBlob,
   deletePlanBlob,
   renamePlanBlob,
+  renamePlanBlobsBatch,
 } from '@/lib/plan-storage';
 import { renderPdfPageToCanvas, getPdfPageDimensions } from '@/lib/pdf-loader';
 import { getNextBranchId, formatBranchCanvasLabel } from '@/lib/utils';
@@ -164,17 +168,26 @@ export function FloorPlanViewer({
     traceWaypointsRef.current = traceWaypoints;
   }, [traceWaypoints]);
 
-  // Reset tracing state when switching tools or levels
+  // Reset tracing state when switching tools
   useEffect(() => {
     if (activeTool !== 'trace_branch') {
       setTraceStartNode(null);
       setTraceWaypoints([]);
     }
-  }, [activeTool, activeLevel]);
+  }, [activeTool]);
+
+  // Always reset transient tracing & calibration points when switching elevation levels
+  useEffect(() => {
+    setTraceStartNode(null);
+    setTraceWaypoints([]);
+    setCalibPoint1(null);
+    setCalibPoint2(null);
+  }, [activeLevel]);
 
   // Node placement state
   const [placementPoint, setPlacementPoint] = useState<Point | null>(null);
   const [isPlacementModalOpen, setIsPlacementModalOpen] = useState(false);
+  const [placementNodeIdOverride, setPlacementNodeIdOverride] = useState<string | null>(null);
   const [lastAddedNodeId, setLastAddedNodeId] = useState<string | null>(null);
 
   // Vertical Riser modal state
@@ -186,6 +199,12 @@ export function FloorPlanViewer({
   const [traceConduitType, setTraceConduitType] = useState<ConduitType>(
     project.parameters.default_conduit_type || 'EMT'
   );
+
+  useEffect(() => {
+    if (project.parameters.default_conduit_type) {
+      setTraceConduitType(project.parameters.default_conduit_type);
+    }
+  }, [project.parameters.default_conduit_type]);
 
   // PDF Page Picker state
   const [isPagePickerOpen, setIsPagePickerOpen] = useState(false);
@@ -341,6 +360,9 @@ export function FloorPlanViewer({
             ctx?.drawImage(img, 0, 0);
             URL.revokeObjectURL(url);
           };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+          };
           img.src = url;
         }
       } catch (err: any) {
@@ -389,7 +411,16 @@ export function FloorPlanViewer({
         e.preventDefault();
         setTraceWaypoints((prev) => prev.slice(0, -1));
       }
-      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl?.tagName === 'INPUT' ||
+        activeEl?.tagName === 'TEXTAREA' ||
+        activeEl?.tagName === 'SELECT' ||
+        activeEl?.isContentEditable
+      ) {
         return;
       }
       if (e.key === 'v' || e.key === 'V') setActiveTool('select');
@@ -467,10 +498,16 @@ export function FloorPlanViewer({
             URL.revokeObjectURL(url);
             resolve();
           };
-          img.onerror = () => resolve();
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            resolve();
+          };
           img.src = url;
         });
       }
+      const dimensionsChanged =
+        Boolean(currentLevelPlan?.imageWidth && currentLevelPlan?.imageHeight) &&
+        (currentLevelPlan!.imageWidth !== dims.width || currentLevelPlan!.imageHeight !== dims.height);
       setDrawingSize(dims);
 
       // Update project metadata while preserving existing level settings (defaultElevationM, order, origin, rotation)
@@ -485,6 +522,7 @@ export function FloorPlanViewer({
           knownDistanceM: currentLevelPlan?.knownDistanceM || 0,
           imageWidth: dims.width,
           imageHeight: dims.height,
+          calibrationPoints: dimensionsChanged ? undefined : currentLevelPlan?.calibrationPoints,
           order: currentLevelPlan?.order,
         },
       };
@@ -724,6 +762,7 @@ export function FloorPlanViewer({
 
     // Add node tool click
     if (e.button === 0 && activeTool === 'add_node') {
+      setPlacementNodeIdOverride(null);
       setPlacementPoint(intrinsic);
       setIsPlacementModalOpen(true);
       return;
@@ -981,6 +1020,11 @@ export function FloorPlanViewer({
 
   // Confirm scale calibration
   const handleConfirmScale = (ppm: number, knownDistanceM: number) => {
+    const resolvedCalibPoints: [Point, Point] | undefined =
+      calibPoint1 && calibPoint2
+        ? [calibPoint1, calibPoint2]
+        : currentLevelPlan?.calibrationPoints;
+
     const updatedPlans: Record<string, LevelPlanMetadata> = {
       ...(project.floor_plans || {}),
       [activeLevel]: {
@@ -992,7 +1036,7 @@ export function FloorPlanViewer({
         knownDistanceM: knownDistanceM,
         imageWidth: drawingSize.width,
         imageHeight: drawingSize.height,
-        calibrationPoints: [calibPoint1!, calibPoint2!],
+        calibrationPoints: resolvedCalibPoints,
       },
     };
 
@@ -1359,14 +1403,16 @@ export function FloorPlanViewer({
     if (selectedBranchId === branchId) setSelectedBranchId(null);
   };
 
-  // Save edited node (supports rename with full cascade, elevation, and level reassignment)
+  // Save edited node (supports rename with full cascade, elevation, level reassignment, and extra cable length)
   const handleSaveEditedNode = (payload: {
     oldId: string;
     newId: string;
     elevationM?: number;
     level: string;
+    dropBranchId?: string;
+    dropExtraCableM?: number;
   }) => {
-    const { oldId, newId, elevationM, level } = payload;
+    const { oldId, newId, elevationM, level, dropBranchId, dropExtraCableM } = payload;
     const currentPos = project.node_positions?.[oldId];
     if (!currentPos) return;
 
@@ -1390,22 +1436,27 @@ export function FloorPlanViewer({
       level: level,
     };
 
-    // 2. Cascade rename across branches
+    // 2. Cascade rename across branches and apply atomic drop extra_cable_m update if present
     let updatedBranches = project.branches;
-    if (isRenamed) {
+    if (isRenamed || (dropBranchId && dropExtraCableM !== undefined)) {
       updatedBranches = updatedBranches.map((b) => {
         let changed = false;
         let from = b.node_from;
         let to = b.node_to;
-        if (from === oldId) {
+        let extra = b.extra_cable_m;
+        if (isRenamed && from === oldId) {
           from = newId;
           changed = true;
         }
-        if (to === oldId) {
+        if (isRenamed && to === oldId) {
           to = newId;
           changed = true;
         }
-        return changed ? { ...b, node_from: from, node_to: to } : b;
+        if (dropBranchId && b.branch_id === dropBranchId && dropExtraCableM !== undefined) {
+          extra = dropExtraCableM;
+          changed = true;
+        }
+        return changed ? { ...b, node_from: from, node_to: to, extra_cable_m: extra } : b;
       });
     }
 
@@ -1513,13 +1564,9 @@ export function FloorPlanViewer({
     });
 
     if (project.id && project.id !== 'PRJ_DEFAULT' && result.renamedPairs.length > 0) {
-      await Promise.all(
-        result.renamedPairs.map(({ oldName, newName }) =>
-          renamePlanBlob(project.id, oldName, newName).catch((err) => {
-            console.error(`Failed to rename plan blob from ${oldName} to ${newName}:`, err);
-          })
-        )
-      );
+      await renamePlanBlobsBatch(project.id, result.renamedPairs).catch((err) => {
+        console.error('Failed to rename plan blobs in batch:', err);
+      });
     }
 
     setActiveLevel(result.activeLevel);
@@ -1616,10 +1663,19 @@ export function FloorPlanViewer({
     setIsAddLevelOpen(false);
   };
 
-  // Filter branches and nodes on active level
+  // Filter branches and nodes on active level (including cross-level vertical risers connected here)
   const activeLevelBranches = useMemo(() => {
-    return project.branches.filter((b) => b.level === activeLevel);
-  }, [project.branches, activeLevel]);
+    const positions = project.node_positions || {};
+    return project.branches.filter((b) => {
+      if (b.level === activeLevel) return true;
+      if (b.branch_type === 'vertical') {
+        const pFrom = positions[b.node_from];
+        const pTo = positions[b.node_to];
+        return pFrom?.level === activeLevel || pTo?.level === activeLevel;
+      }
+      return false;
+    });
+  }, [project.branches, project.node_positions, activeLevel]);
 
   const activeLevelNodes = useMemo(() => {
     if (!project.node_positions) return [];
@@ -1660,16 +1716,18 @@ export function FloorPlanViewer({
       const posB = project.node_positions?.[branch.node_to];
       if (!posA || !posB) return;
 
+      const resolved = resolveLevelBranchEndpoints(posA, posB, activeLevel);
       const isVertical = branch.branch_type === 'vertical';
       const shortName = formatBranchCanvasLabel(branch.branch_id, activeLevel);
       const lenStr = `${branch.length_m.toFixed(1)}m${isVertical ? '↕' : ''}`;
-      const fullLabel = `${shortName} · ${lenStr}`;
-      const badgeW = Math.max(48, Math.round(fullLabel.length * 5.2 + 12));
+      const isConduit = branch.raceway_type === 'conduit';
+      const fullLabel = formatBranchBadgeText(shortName, lenStr, isConduit);
+      const badgeW = estimateBranchBadgeWidth(fullLabel);
 
       visible.push({
         branch,
-        posA,
-        posB,
+        posA: resolved.posA,
+        posB: resolved.posB,
         shortName,
         lenStr,
         badgeW,
@@ -2561,6 +2619,7 @@ export function FloorPlanViewer({
           }}
           onPlaceUnplacedNode={(id) => {
             setActiveTool('add_node');
+            setPlacementNodeIdOverride(id);
             setPlacementPoint({ x: drawingSize.width / 2, y: drawingSize.height / 2 });
             setIsPlacementModalOpen(true);
           }}
@@ -2570,21 +2629,29 @@ export function FloorPlanViewer({
       {/* Calibration Modal */}
       <CalibrateModal
         isOpen={isCalibrateModalOpen}
-        onClose={() => setIsCalibrateModalOpen(false)}
+        onClose={() => {
+          setIsCalibrateModalOpen(false);
+          setCalibPoint1(null);
+          setCalibPoint2(null);
+        }}
         point1={calibPoint1 || currentLevelPlan?.calibrationPoints?.[0] || null}
         point2={calibPoint2 || currentLevelPlan?.calibrationPoints?.[1] || null}
         existingBranchesCount={activeLevelBranches.length}
         manualBranchesCount={activeLevelBranches.filter((b) => b.is_manual_length).length}
+        initialDistanceM={currentLevelPlan?.knownDistanceM}
         onConfirm={handleConfirmScale}
       />
 
       {/* Node Placement Popover / Modal */}
       <NodePlacementPopover
         isOpen={isPlacementModalOpen}
-        onClose={() => setIsPlacementModalOpen(false)}
+        onClose={() => {
+          setIsPlacementModalOpen(false);
+          setPlacementNodeIdOverride(null);
+        }}
         clickPoint={placementPoint}
         activeLevel={activeLevel}
-        defaultNodeId={defaultNextNodeId}
+        defaultNodeId={placementNodeIdOverride || defaultNextNodeId}
         defaultElevationM={defaultLevelElevation}
         availableOptions={availableOptions}
         alreadyPlacedNodes={alreadyPlacedNodes}

@@ -801,6 +801,31 @@ test('computeDefaultDropBoxPosition clamps inside bounds in a tight corner or sm
   assert.ok(pos.y >= 38 && pos.y <= 762, `Expected y in [38, 762], got ${pos.y}`);
 });
 
+test('Bug #33: calculateBranchBadgeLayout uses midpoint segmentLen instead of totalLen for polyline unit normal', () => {
+  // Polyline with 3 collinear segments: 50px + 10px (midpoint segment) + 50px = 110px total
+  const posA = { x: 0, y: 100 };
+  const posB = { x: 110, y: 100 };
+  const waypoints = [{ x: 50, y: 100 }, { x: 60, y: 100 }];
+  // branchTotalLen = 110px > 84px, so use isRiser=true or short distance or waypoints that pass midpoint segment of length 10
+  // Even better: 3 segments totaling 60px (< 84px badgeW), middle segment 10px: (0,100)->(25,100)->(35,100)->(60,100)
+  const shortA = { x: 0, y: 100 };
+  const shortB = { x: 60, y: 100 };
+  const shortWaypoints = [{ x: 25, y: 100 }, { x: 35, y: 100 }];
+  const layout = calculateBranchBadgeLayout(shortA, shortB, 84, 0, 38, false, shortWaypoints);
+  assert.equal(layout.isShortBranch, true);
+  // Normal must have unit length, so badgeY offset from y=100 must be exact full 38px -> badgeY = 62
+  assert.ok(
+    Math.abs((100 - layout.badgeY) - 38) < 0.01,
+    `Expected full 38px normal offset above branch (badgeY=62), got badgeY=${layout.badgeY}`
+  );
+  // Arrowhead length (distance from wing midpoint to tip) must remain 7px
+  const wingMidX = (layout.leader.arrowWing1.x + layout.leader.arrowWing2.x) / 2;
+  const wingMidY = (layout.leader.arrowWing1.y + layout.leader.arrowWing2.y) / 2;
+  const arrowLen = Math.hypot(layout.leader.arrowTip.x - wingMidX, layout.leader.arrowTip.y - wingMidY);
+  assert.ok(Math.abs(arrowLen - 7) < 0.05, `Expected arrowhead length ~7px, got ${arrowLen}`);
+});
+
+
 
 
 

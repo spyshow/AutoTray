@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Layers, ArrowDown, ArrowUp, Plus, X, Check, Search, Crosshair } from 'lucide-react';
 import { NodeCanvasPosition, LevelPlanMetadata, RacewayType, ConduitType } from '@/lib/types';
-import { mapPointBetweenLevels, computeDefaultDropBoxPosition } from '@/lib/plan-math';
+import { mapPointBetweenLevels, computeDefaultDropBoxPosition, computeRiserTargetElevation } from '@/lib/plan-math';
 
 interface RiserModalProps {
   isOpen: boolean;
@@ -156,6 +156,10 @@ export function RiserModal({
       const clean = opt.trim();
       if (!clean || clean === sourceNodeId) return false;
       if (existingDropNodes.includes(clean)) return false;
+      const existingPos = nodePositions[clean];
+      if (existingPos && (existingPos.level !== activeLevel || !existingPos.parent_node_id)) {
+        return false;
+      }
       if (q && !clean.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -205,15 +209,15 @@ export function RiserModal({
 
     // Determine target elevation
     const sourceElev = sourcePosition.elevation_m ?? 3.5;
-    let targetElevation: number;
-    if (finalTargetLevel === activeLevel) {
-      targetElevation =
-        dropDirection === 'down'
-          ? Math.max(0, sourceElev - height)
-          : sourceElev + height;
-    } else {
-      targetElevation = sourceElev + height;
-    }
+    const targetElevation = computeRiserTargetElevation({
+      isSameLevel: finalTargetLevel === activeLevel,
+      dropDirection,
+      sourceElev,
+      height,
+      targetLevelDefaultElev: floorPlans?.[finalTargetLevel]?.defaultElevationM,
+      activeLevelOrderIdx: allLevels.indexOf(activeLevel),
+      targetLevelOrderIdx: allLevels.indexOf(finalTargetLevel),
+    });
 
     // Determine target node coordinates
     let targetPos: NodeCanvasPosition;

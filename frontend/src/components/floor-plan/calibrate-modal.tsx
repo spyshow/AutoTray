@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -21,6 +21,7 @@ interface CalibrateModalProps {
   point2: Point | null;
   existingBranchesCount: number;
   manualBranchesCount: number;
+  initialDistanceM?: number;
   onConfirm: (pixelsPerMeter: number, knownDistanceM: number) => void;
 }
 
@@ -31,11 +32,20 @@ export function CalibrateModal({
   point2,
   existingBranchesCount,
   manualBranchesCount,
+  initialDistanceM,
   onConfirm,
 }: CalibrateModalProps) {
   const [distanceInput, setDistanceInput] = useState<string>('5.0');
   const [unit, setUnit] = useState<DistanceUnit>('m');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setUnit('m');
+      setDistanceInput(initialDistanceM && initialDistanceM > 0 ? String(initialDistanceM) : '5.0');
+      setErrorMsg(null);
+    }
+  }, [isOpen, initialDistanceM]);
 
   const pixelDistance = useMemo(() => {
     if (!point1 || !point2) return 0;

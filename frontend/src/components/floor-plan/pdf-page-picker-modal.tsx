@@ -33,21 +33,37 @@ export function PdfPagePickerModal({
   const [selectedPage, setSelectedPage] = useState(currentPage);
 
   useEffect(() => {
+    if (isOpen) {
+      setSelectedPage(currentPage);
+    }
+  }, [isOpen, currentPage, pdfData]);
+
+  useEffect(() => {
+    let cancelled = false;
     if (isOpen && pdfData) {
       setLoading(true);
       generatePdfThumbnails(pdfData, 50)
         .then((thumbs) => {
+          if (cancelled) return;
           setThumbnails(thumbs);
+          if (thumbs.length > 0 && !thumbs.some((t) => t.pageNumber === currentPage)) {
+            setSelectedPage(thumbs[0].pageNumber);
+          }
           setLoading(false);
         })
         .catch((err) => {
+          if (cancelled) return;
           console.error('Error rendering PDF thumbnails:', err);
           setLoading(false);
         });
     } else {
       setThumbnails([]);
+      setLoading(false);
     }
-  }, [isOpen, pdfData]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, pdfData, currentPage]);
 
   const handleConfirm = () => {
     onSelectPage(selectedPage);

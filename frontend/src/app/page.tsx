@@ -210,6 +210,8 @@ export default function AutoTrayRouterPage() {
 
   const handleUpdateFromFloorPlan = (updatedProj: Project) => {
     if (updatedProj.branches) setBranches(updatedProj.branches);
+    if (updatedProj.cables) setCables(updatedProj.cables);
+    if (updatedProj.node_fittings) setNodeConfigs(updatedProj.node_fittings);
     if (updatedProj.floor_plans) setFloorPlans(updatedProj.floor_plans);
     if (updatedProj.node_positions) setNodePositions(updatedProj.node_positions);
   };
@@ -668,6 +670,7 @@ export default function AutoTrayRouterPage() {
           <TabsContent value="floor_plan">
             {activeProject ? (
               <FloorPlanViewer
+                key={activeProject.id}
                 project={{
                   id: activeProject.id,
                   name: activeProject.name,

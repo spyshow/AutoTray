@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -46,6 +46,8 @@ interface EditNodeModalProps {
     newId: string;
     elevationM?: number;
     level: string;
+    dropBranchId?: string;
+    dropExtraCableM?: number;
   }) => void;
   onAddRiser: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -79,17 +81,23 @@ export function EditNodeModal({
     ? connectedBranches.find((b) => b.branch_type === 'vertical')
     : undefined;
 
+  const initializedForNodeRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (isOpen && nodeId) {
-      setNodeIdInput(nodeId);
-      setElevationInput(position?.elevation_m !== undefined ? String(position.elevation_m) : '');
-      setLevelInput(position?.level || allLevels[0] || 'Level 1');
-      const vBranch = position?.parent_node_id
-        ? connectedBranches.find((b) => b.branch_type === 'vertical')
-        : undefined;
-      setDropExtraCableInput(String(vBranch?.extra_cable_m ?? 0));
-      setErrorMsg(null);
+    if (!isOpen || !nodeId) {
+      initializedForNodeRef.current = null;
+      return;
     }
+    if (initializedForNodeRef.current === nodeId) return;
+    initializedForNodeRef.current = nodeId;
+    setNodeIdInput(nodeId);
+    setElevationInput(position?.elevation_m !== undefined ? String(position.elevation_m) : '');
+    setLevelInput(position?.level || allLevels[0] || 'Level 1');
+    const vBranch = position?.parent_node_id
+      ? connectedBranches.find((b) => b.branch_type === 'vertical')
+      : undefined;
+    setDropExtraCableInput(String(vBranch?.extra_cable_m ?? 0));
+    setErrorMsg(null);
   }, [isOpen, nodeId, position, allLevels, connectedBranches]);
 
   if (!nodeId || !position) return null;
@@ -111,19 +119,16 @@ export function EditNodeModal({
       return;
     }
 
-    if (directDropBranch && onUpdateBranchExtraCable) {
-      const parsedExtra = parseFloat(dropExtraCableInput);
-      onUpdateBranchExtraCable(
-        directDropBranch.branch_id,
-        !isNaN(parsedExtra) && parsedExtra >= 0 ? parsedExtra : 0
-      );
-    }
+    const parsedExtra = parseFloat(dropExtraCableInput);
+    const dropExtraCableM =
+      directDropBranch && !isNaN(parsedExtra) && parsedExtra >= 0 ? parsedExtra : 0;
 
     onSave({
       oldId: nodeId,
       newId: finalId,
       elevationM: elev,
       level: levelInput,
+      ...(directDropBranch ? { dropBranchId: directDropBranch.branch_id, dropExtraCableM } : {}),
     });
     onClose();
   };
